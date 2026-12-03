@@ -1,0 +1,545 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Complaints;
+
+use App\Notifications\NotificationService;
+use PDO;
+use RuntimeException;
+
+final class ComplaintService
+{
+    private readonly NotificationService $notifier;
+
+    public function __construct(
+        private readonly PDO $pdo,
+        ?NotificationService $notifier = null
+    ) {
+        $this->notifier = $notifier ?? new NotificationService($pdo);
+    }
+
+    /**
+     * List all active departments.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getActiveDepartments(): array
+    {
+        $stmt = $this->pdo->query('SELECT id, name, coordinator_id FROM departments WHERE is_active = 1 ORDER BY name ASC');
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Submit a new complaint for a student, auto-assign to the department's primary coordinator,
+     * and record the initial SUBMITTED history entry.
+     *
+     * @return array<string, mixed>
+     */
+    public function submitComplaint(int $studentId, int $departmentId, string $title, string $description): array
+    {
+        $title = trim($title);
+        $description = trim($description);
+
+        if ($title === '' || mb_strlen($title) > 255) {
+            throw new RuntimeException('Title is required and must be 255 characters or fewer.');
+        }
+
+        if ($description === '') {
+            throw new RuntimeException('Description is required.');
+        }
+
+        $deptStmt = $this->pdo->prepare('SELECT id, coordinator_id, is_active FROM departments WHERE id = :id LIMIT 1');
+        $deptStmt->execute(['id' => $departmentId]);
+        $department = $deptStmt->fetch();
+
+        if (!$department || (int) $department['is_active'] !== 1) {
+            throw new RuntimeException('Selected department is invalid or inactive.');
+        }
+
+        $assignedTo = $department['coordinator_id'] !== null ? (int) $department['coordinator_id'] : null;
+        $token = $this->generateUniqueToken();
+
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $insertStmt = $this->pdo->prepare(
+                'INSERT INTO complaints (token, student_id, department_id, assigned_to, title, description, status)
+                 VALUES (:token, :student_id, :department_id, :assigned_to, :title, :description, :status)'
+            );
+            $insertStmt->execute([
+                'token' => $token,
+                'student_id' => $studentId,
+                'department_id' => $departmentId,
+                'assigned_to' => $assignedTo,
+                'title' => $title,
+                'description' => $description,
+                'status' => 'SUBMITTED',
+            ]);
+
+            $complaintId = (int) $this->pdo->lastInsertId();
+
+            $historyStmt = $this->pdo->prepare(
+                'INSERT INTO complaint_history (complaint_id, changed_by, from_status, to_status, from_owner, to_owner, remarks)
+                 VALUES (:complaint_id, :changed_by, NULL, :to_status, NULL, :to_owner, :remarks)'
+            );
+            $historyStmt->execute([
+                'complaint_id' => $complaintId,
+                'changed_by' => $studentId,
+                'to_status' => 'SUBMITTED',
+                'to_owner' => $assignedTo,
+                'remarks' => 'Complaint submitted.',
+            ]);
+
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        $created = $this->getStudentComplaintById($complaintId, $studentId)
+            ?? throw new RuntimeException('Failed to load created complaint.');
+
+        $studentEmail = $this->getUserEmailById($studentId);
+        if ($studentEmail !== null) {
+            $this->notifier->send(
+                $complaintId,
+                $studentEmail,
+                'COMPLAINT_SUBMITTED',
+                "Complaint Submitted: {$created['token']}",
+                "Your complaint \"{$created['title']}\" has been submitted with token {$created['token']}."
+            );
+        }
+
+        if ($assignedTo !== null) {
+            $coordEmail = $this->getUserEmailById($assignedTo);
+            if ($coordEmail !== null) {
+                $this->notifier->send(
+                    $complaintId,
+                    $coordEmail,
+                    'NEW_COMPLAINT_ASSIGNED',
+                    "New Complaint Assigned: {$created['token']}",
+                    "A new complaint \"{$created['title']}\" ({$created['token']}) has been assigned to you."
+                );
+            }
+        }
+
+        return $created;
+    }
+
+    /**
+     * List all complaints submitted by a specific student.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getStudentComplaints(int $studentId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT c.id, c.token, c.title, c.status, c.created_at, c.updated_at, c.resolved_at,
+                    d.name AS department_name
+             FROM complaints c
+             INNER JOIN departments d ON d.id = c.department_id
+             WHERE c.student_id = :student_id
+             ORDER BY c.created_at DESC, c.id DESC'
+        );
+        $stmt->execute(['student_id' => $studentId]);
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Get a single complaint belonging to a student.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getStudentComplaintById(int $complaintId, int $studentId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT c.*, d.name AS department_name, u.name AS assigned_to_name
+             FROM complaints c
+             INNER JOIN departments d ON d.id = c.department_id
+             LEFT JOIN users u ON u.id = c.assigned_to
+             WHERE c.id = :id AND c.student_id = :student_id
+             LIMIT 1'
+        );
+        $stmt->execute(['id' => $complaintId, 'student_id' => $studentId]);
+        $complaint = $stmt->fetch();
+
+        return $complaint ?: null;
+    }
+
+    /**
+     * Get history timeline for a complaint.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getComplaintHistory(int $complaintId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT h.*, u.name AS changed_by_name, u.role AS changed_by_role
+             FROM complaint_history h
+             INNER JOIN users u ON u.id = h.changed_by
+             WHERE h.complaint_id = :complaint_id
+             ORDER BY h.created_at ASC, h.id ASC'
+        );
+        $stmt->execute(['complaint_id' => $complaintId]);
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * List complaints assigned to a coordinator's department(s).
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getCoordinatorComplaints(int $coordinatorId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT c.id, c.token, c.title, c.status, c.created_at, c.updated_at,
+                    d.name AS department_name, s.name AS student_name, s.roll_number AS student_roll_number
+             FROM complaints c
+             INNER JOIN departments d ON d.id = c.department_id
+             INNER JOIN users s ON s.id = c.student_id
+             WHERE d.coordinator_id = :coordinator_id OR c.assigned_to = :assigned_to
+             ORDER BY c.created_at DESC, c.id DESC'
+        );
+        $stmt->execute([
+            'coordinator_id' => $coordinatorId,
+            'assigned_to' => $coordinatorId,
+        ]);
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Get a single complaint accessible to a coordinator.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getCoordinatorComplaintById(int $complaintId, int $coordinatorId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT c.*, d.name AS department_name, s.name AS student_name, s.roll_number AS student_roll_number,
+                    u.name AS assigned_to_name
+             FROM complaints c
+             INNER JOIN departments d ON d.id = c.department_id
+             INNER JOIN users s ON s.id = c.student_id
+             LEFT JOIN users u ON u.id = c.assigned_to
+             WHERE c.id = :id AND (d.coordinator_id = :coordinator_id OR c.assigned_to = :assigned_to)
+             LIMIT 1'
+        );
+        $stmt->execute([
+            'id' => $complaintId,
+            'coordinator_id' => $coordinatorId,
+            'assigned_to' => $coordinatorId,
+        ]);
+        $complaint = $stmt->fetch();
+
+        return $complaint ?: null;
+    }
+
+    /**
+     * Coordinator marks a complaint as IN_PROGRESS.
+     */
+    public function markInProgressByCoordinator(int $complaintId, int $coordinatorId, string $remarks = ''): void
+    {
+        $complaint = $this->getCoordinatorComplaintById($complaintId, $coordinatorId);
+        if ($complaint === null) {
+            throw new RuntimeException('Complaint not found or access denied.');
+        }
+
+        if (in_array($complaint['status'], ['RESOLVED', 'ESCALATED'], true)) {
+            throw new RuntimeException('Cannot mark a resolved or escalated complaint as in progress.');
+        }
+
+        $this->transitionComplaint(
+            $complaint,
+            $coordinatorId,
+            'IN_PROGRESS',
+            $coordinatorId,
+            trim($remarks) !== '' ? trim($remarks) : 'Marked as in progress.'
+        );
+    }
+
+    /**
+     * Coordinator resolves a complaint with mandatory resolution remarks.
+     */
+    public function resolveByCoordinator(int $complaintId, int $coordinatorId, string $remarks): void
+    {
+        $remarks = trim($remarks);
+        if ($remarks === '') {
+            throw new RuntimeException('Resolution remarks are required.');
+        }
+
+        $complaint = $this->getCoordinatorComplaintById($complaintId, $coordinatorId);
+        if ($complaint === null) {
+            throw new RuntimeException('Complaint not found or access denied.');
+        }
+
+        if ($complaint['status'] === 'RESOLVED') {
+            throw new RuntimeException('Complaint is already resolved.');
+        }
+
+        $this->transitionComplaint($complaint, $coordinatorId, 'RESOLVED', $coordinatorId, $remarks, true);
+    }
+
+    /**
+     * Coordinator escalates a complaint to College Management with a mandatory reason.
+     */
+    public function escalateByCoordinator(int $complaintId, int $coordinatorId, string $reason): void
+    {
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw new RuntimeException('Escalation reason is required.');
+        }
+
+        $complaint = $this->getCoordinatorComplaintById($complaintId, $coordinatorId);
+        if ($complaint === null) {
+            throw new RuntimeException('Complaint not found or access denied.');
+        }
+
+        if ($complaint['status'] === 'RESOLVED') {
+            throw new RuntimeException('Cannot escalate a resolved complaint.');
+        }
+
+        $mgmtStmt = $this->pdo->query("SELECT id FROM users WHERE role = 'management' AND is_active = 1 ORDER BY id ASC LIMIT 1");
+        $mgmtId = $mgmtStmt->fetchColumn();
+        $newOwner = $mgmtId !== false ? (int) $mgmtId : null;
+
+        $this->transitionComplaint($complaint, $coordinatorId, 'ESCALATED', $newOwner, $reason);
+    }
+
+    /**
+     * @param array<string, mixed> $complaint
+     */
+    private function transitionComplaint(
+        array $complaint,
+        int $changedBy,
+        string $toStatus,
+        ?int $toOwner,
+        string $remarks,
+        bool $markResolved = false
+    ): void {
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
+
+        try {
+            $sql = 'UPDATE complaints SET status = :status, assigned_to = :assigned_to'
+                . ($markResolved ? ', resolved_at = CURRENT_TIMESTAMP' : '')
+                . ' WHERE id = :id';
+            $updateStmt = $this->pdo->prepare($sql);
+            $updateStmt->execute([
+                'status' => $toStatus,
+                'assigned_to' => $toOwner,
+                'id' => (int) $complaint['id'],
+            ]);
+
+            $historyStmt = $this->pdo->prepare(
+                'INSERT INTO complaint_history (complaint_id, changed_by, from_status, to_status, from_owner, to_owner, remarks)
+                 VALUES (:complaint_id, :changed_by, :from_status, :to_status, :from_owner, :to_owner, :remarks)'
+            );
+            $historyStmt->execute([
+                'complaint_id' => (int) $complaint['id'],
+                'changed_by' => $changedBy,
+                'from_status' => $complaint['status'],
+                'to_status' => $toStatus,
+                'from_owner' => $complaint['assigned_to'] !== null ? (int) $complaint['assigned_to'] : null,
+                'to_owner' => $toOwner,
+                'remarks' => $remarks,
+            ]);
+
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        $this->notifyTransition($complaint, $toStatus, $toOwner, $remarks);
+    }
+
+    /**
+     * @param array<string, mixed> $complaint
+     */
+    private function notifyTransition(array $complaint, string $toStatus, ?int $toOwner, string $remarks): void
+    {
+        $complaintId = (int) $complaint['id'];
+        $token = (string) $complaint['token'];
+        $studentEmail = $this->getUserEmailById((int) $complaint['student_id']);
+
+        if ($toStatus === 'RESOLVED' && $studentEmail !== null) {
+            $this->notifier->send(
+                $complaintId,
+                $studentEmail,
+                'COMPLAINT_RESOLVED',
+                "Complaint Resolved: {$token}",
+                "Your complaint ({$token}) has been resolved. Remarks: {$remarks}"
+            );
+            return;
+        }
+
+        if ($toStatus === 'ESCALATED' && $toOwner !== null) {
+            $mgmtEmail = $this->getUserEmailById($toOwner);
+            if ($mgmtEmail !== null) {
+                $this->notifier->send(
+                    $complaintId,
+                    $mgmtEmail,
+                    'COMPLAINT_ESCALATED',
+                    "Complaint Escalated: {$token}",
+                    "Complaint {$token} has been escalated to College Management. Reason: {$remarks}"
+                );
+            }
+        } elseif ($toStatus === 'RETURNED' && $toOwner !== null) {
+            $coordEmail = $this->getUserEmailById($toOwner);
+            if ($coordEmail !== null) {
+                $this->notifier->send(
+                    $complaintId,
+                    $coordEmail,
+                    'COMPLAINT_RETURNED',
+                    "Complaint Returned: {$token}",
+                    "Complaint {$token} has been returned to you. Reason: {$remarks}"
+                );
+            }
+        }
+
+        if ($studentEmail !== null) {
+            $this->notifier->send(
+                $complaintId,
+                $studentEmail,
+                'COMPLAINT_STATUS_UPDATED',
+                "Complaint Status Updated: {$token}",
+                "Your complaint ({$token}) status is now {$toStatus}."
+            );
+        }
+    }
+
+    private function getUserEmailById(int $userId): ?string
+    {
+        $stmt = $this->pdo->prepare('SELECT email FROM users WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $userId]);
+        $email = $stmt->fetchColumn();
+        return $email !== false ? (string) $email : null;
+    }
+
+    /**
+     * List all complaints for College Management, optionally filtered by status.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getAllComplaints(?string $statusFilter = null): array
+    {
+        $sql = 'SELECT c.id, c.token, c.title, c.status, c.created_at, c.updated_at,
+                       d.name AS department_name, s.name AS student_name, s.roll_number AS student_roll_number,
+                       u.name AS assigned_to_name
+                FROM complaints c
+                INNER JOIN departments d ON d.id = c.department_id
+                INNER JOIN users s ON s.id = c.student_id
+                LEFT JOIN users u ON u.id = c.assigned_to';
+
+        $params = [];
+        if ($statusFilter !== null && $statusFilter !== '') {
+            $sql .= ' WHERE c.status = :status';
+            $params['status'] = $statusFilter;
+        }
+
+        $sql .= ' ORDER BY c.created_at DESC, c.id DESC';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Get any complaint by ID (for College Management).
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getComplaintById(int $complaintId): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT c.*, d.name AS department_name, d.coordinator_id AS department_coordinator_id,
+                    s.name AS student_name, s.roll_number AS student_roll_number,
+                    u.name AS assigned_to_name
+             FROM complaints c
+             INNER JOIN departments d ON d.id = c.department_id
+             INNER JOIN users s ON s.id = c.student_id
+             LEFT JOIN users u ON u.id = c.assigned_to
+             WHERE c.id = :id
+             LIMIT 1'
+        );
+        $stmt->execute(['id' => $complaintId]);
+        $complaint = $stmt->fetch();
+
+        return $complaint ?: null;
+    }
+
+    /**
+     * College Management resolves a complaint with mandatory resolution remarks.
+     */
+    public function resolveByManagement(int $complaintId, int $managementId, string $remarks): void
+    {
+        $remarks = trim($remarks);
+        if ($remarks === '') {
+            throw new RuntimeException('Resolution remarks are required.');
+        }
+
+        $complaint = $this->getComplaintById($complaintId);
+        if ($complaint === null) {
+            throw new RuntimeException('Complaint not found.');
+        }
+
+        if ($complaint['status'] === 'RESOLVED') {
+            throw new RuntimeException('Complaint is already resolved.');
+        }
+
+        $this->transitionComplaint($complaint, $managementId, 'RESOLVED', $managementId, $remarks, true);
+    }
+
+    /**
+     * College Management returns a complaint to the department coordinator with a mandatory reason.
+     */
+    public function returnToCoordinatorByManagement(int $complaintId, int $managementId, string $reason): void
+    {
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw new RuntimeException('Return reason is required.');
+        }
+
+        $complaint = $this->getComplaintById($complaintId);
+        if ($complaint === null) {
+            throw new RuntimeException('Complaint not found.');
+        }
+
+        if ($complaint['status'] === 'RESOLVED') {
+            throw new RuntimeException('Cannot return a resolved complaint.');
+        }
+
+        $coordinatorId = $complaint['department_coordinator_id'] !== null
+            ? (int) $complaint['department_coordinator_id']
+            : null;
+
+        $this->transitionComplaint($complaint, $managementId, 'RETURNED', $coordinatorId, $reason);
+    }
+
+    private function generateUniqueToken(): string
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $token = 'CMP-' . date('Ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
+            $stmt = $this->pdo->prepare('SELECT id FROM complaints WHERE token = :token LIMIT 1');
+            $stmt->execute(['token' => $token]);
+            if (!$stmt->fetch()) {
+                return $token;
+            }
+        }
+
+        throw new RuntimeException('Failed to generate unique complaint token.');
+    }
+}

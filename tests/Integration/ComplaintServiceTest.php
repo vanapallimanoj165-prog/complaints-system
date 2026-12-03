@@ -1,0 +1,164 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Integration;
+
+use App\Complaints\ComplaintService;
+use App\Config\Database;
+use PDO;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class ComplaintServiceTest extends TestCase
+{
+    private PDO $pdo;
+    private ComplaintService $service;
+
+    protected function setUp(): void
+    {
+        Database::resetConnection();
+        $this->pdo = Database::getConnection();
+        $this->pdo->beginTransaction();
+        $this->service = new ComplaintService($this->pdo);
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->pdo->inTransaction()) {
+            $this->pdo->rollBack();
+        }
+    }
+
+    public function testSubmitComplaintAssignsCoordinatorAndRecordsHistory(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220777@rguktsklm.ac.in', 'Student 777', 'student', 'S220777', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.plumbing@rguktsklm.ac.in', 'Plumbing Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+
+        $deptStmt = $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Plumbing'");
+        $deptStmt->execute(['coord' => $coordId]);
+
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Plumbing'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint($studentId, $deptId, 'Leaking pipe', 'Hostel B2 tap is leaking.');
+
+        $this->assertStringStartsWith('CMP-', $complaint['token']);
+        $this->assertSame('SUBMITTED', $complaint['status']);
+        $this->assertSame($coordId, (int) $complaint['assigned_to']);
+
+        $history = $this->service->getComplaintHistory((int) $complaint['id']);
+        $this->assertCount(1, $history);
+        $this->assertSame('SUBMITTED', $history[0]['to_status']);
+    }
+
+    public function testSubmitComplaintRejectsEmptyTitle(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Title is required');
+        $this->service->submitComplaint(1, 1, '   ', 'Some description');
+    }
+
+    public function testCoordinatorCanMarkInProgressAndResolve(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220778@rguktsklm.ac.in', 'Student 778', 'student', 'S220778', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.water@rguktsklm.ac.in', 'Water Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Water'")->execute(['coord' => $coordId]);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Water'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint($studentId, $deptId, 'No water', 'Block A has no water.');
+        $complaintId = (int) $complaint['id'];
+
+        $this->service->markInProgressByCoordinator($complaintId, $coordId, 'Checking pump');
+        $this->service->resolveByCoordinator($complaintId, $coordId, 'Pump repaired.');
+
+        $updated = $this->service->getCoordinatorComplaintById($complaintId, $coordId);
+        $this->assertSame('RESOLVED', $updated['status']);
+        $this->assertNotNull($updated['resolved_at']);
+
+        $history = $this->service->getComplaintHistory($complaintId);
+        $this->assertCount(3, $history);
+        $this->assertSame('IN_PROGRESS', $history[1]['to_status']);
+        $this->assertSame('RESOLVED', $history[2]['to_status']);
+    }
+
+    public function testCoordinatorCanEscalateWithReason(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220779@rguktsklm.ac.in', 'Student 779', 'student', 'S220779', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.elec@rguktsklm.ac.in', 'Elec Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('mgmt@rguktsklm.ac.in', 'Dean', 'management', 1)"
+        );
+        $mgmtId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Electrical'")->execute(['coord' => $coordId]);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Electrical'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint($studentId, $deptId, 'Transformer issue', 'Needs budget approval.');
+        $complaintId = (int) $complaint['id'];
+
+        $this->service->escalateByCoordinator($complaintId, $coordId, 'Requires management budget approval.');
+
+        $row = $this->pdo->query("SELECT status, assigned_to FROM complaints WHERE id = {$complaintId}")->fetch();
+        $this->assertSame('ESCALATED', $row['status']);
+        $this->assertSame($mgmtId, (int) $row['assigned_to']);
+    }
+
+    public function testManagementCanReturnToCoordinatorAndResolve(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220780@rguktsklm.ac.in', 'Student 780', 'student', 'S220780', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.acad@rguktsklm.ac.in', 'Acad Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('mgmt2@rguktsklm.ac.in', 'Director', 'management', 1)"
+        );
+        $mgmtId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Academics'")->execute(['coord' => $coordId]);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Academics'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint($studentId, $deptId, 'Lab equipment', 'Need new oscilloscopes.');
+        $complaintId = (int) $complaint['id'];
+
+        $this->service->escalateByCoordinator($complaintId, $coordId, 'Needs director approval.');
+        $this->service->returnToCoordinatorByManagement($complaintId, $mgmtId, 'Please attach vendor quote.');
+
+        $returned = $this->service->getComplaintById($complaintId);
+        $this->assertSame('RETURNED', $returned['status']);
+        $this->assertSame($coordId, (int) $returned['assigned_to']);
+
+        $this->service->resolveByManagement($complaintId, $mgmtId, 'Approved and resolved.');
+        $resolved = $this->service->getComplaintById($complaintId);
+        $this->assertSame('RESOLVED', $resolved['status']);
+        $this->assertNotNull($resolved['resolved_at']);
+    }
+}
