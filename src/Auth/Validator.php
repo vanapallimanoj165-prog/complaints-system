@@ -25,6 +25,20 @@ final class Validator
     }
 
     /**
+     * Check if an email qualifies for default student access (starts with 's' on the allowed domain).
+     */
+    public static function isDefaultStudentEmail(string $email, string $allowedDomain = 'rguktsklm.ac.in'): bool
+    {
+        if (!self::isAllowedEmail($email, $allowedDomain)) {
+            return false;
+        }
+
+        $localPart = explode('@', trim(strtolower($email)))[0];
+
+        return str_starts_with($localPart, 's');
+    }
+
+    /**
      * Validate student roll number format: SXXYYYY (e.g., S220001).
      */
     public static function isValidRollNumber(string $rollNumber): bool

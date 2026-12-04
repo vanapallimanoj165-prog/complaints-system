@@ -21,6 +21,12 @@ final class Env
             Dotenv::createImmutable($rootDir)->safeLoad();
         }
         self::$loaded = true;
+
+        if (PHP_SAPI !== 'cli') {
+            $debug = ($_ENV['APP_DEBUG'] ?? getenv('APP_DEBUG')) === 'true';
+            ini_set('display_errors', $debug ? '1' : '0');
+            ini_set('log_errors', '1');
+        }
     }
 
     public static function get(string $key, ?string $default = null): ?string

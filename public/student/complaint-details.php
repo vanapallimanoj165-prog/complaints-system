@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../vendor/autoload.php';
 
 use App\Auth\AuthMiddleware;
+use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
 use App\Feedback\FeedbackService;
@@ -29,6 +30,7 @@ $feedbackSuccess = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'submit_feedback') {
     try {
+        SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
         $feedbackService->submitFeedback(
             $complaintId,
             (int) $user['id'],
@@ -119,6 +121,7 @@ $created = isset($_GET['created']);
                     <?php endif; ?>
                 <?php else: ?>
                     <form method="POST" action="/student/complaint-details.php?id=<?= (int) $complaint['id'] ?>">
+                        <?= SessionManager::csrfField() ?>
                         <input type="hidden" name="action" value="submit_feedback">
                         <div class="mb-3">
                             <label for="rating" class="form-label">Rating (1 to 5)</label>

@@ -22,7 +22,7 @@ try {
     $claims = $verifier->verify($credential);
 
     $authService = new AuthService(Database::getConnection());
-    $user = $authService->authenticateWithVerifiedEmail($claims['email']);
+    $user = $authService->authenticateWithVerifiedEmail($claims['email'], $claims['name']);
 
     SessionManager::login($user);
     header('Location: ' . AuthService::dashboardPathForRole($user['role']));

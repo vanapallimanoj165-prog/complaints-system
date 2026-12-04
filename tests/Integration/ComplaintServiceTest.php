@@ -161,4 +161,91 @@ final class ComplaintServiceTest extends TestCase
         $this->assertSame('RESOLVED', $resolved['status']);
         $this->assertNotNull($resolved['resolved_at']);
     }
+
+    public function testSubmitComplaintRejectsInactiveDepartmentAndEmptyDescription(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220781@rguktsklm.ac.in', 'Student 781', 'student', 'S220781', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+        $this->pdo->exec("INSERT INTO departments (name, is_active) VALUES ('Inactive Dept', 0)");
+        $inactiveDeptId = (int) $this->pdo->lastInsertId();
+
+        try {
+            $this->service->submitComplaint($studentId, 1, 'Valid title', '   ');
+            $this->fail('Expected RuntimeException for empty description.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Description is required.', $e->getMessage());
+        }
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Selected department is invalid or inactive.');
+        $this->service->submitComplaint($studentId, $inactiveDeptId, 'Valid title', 'Valid description');
+    }
+
+    public function testCoordinatorCannotResolveOrReEscalateEscalatedComplaint(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220782@rguktsklm.ac.in', 'Student 782', 'student', 'S220782', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.esc@rguktsklm.ac.in', 'Esc Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('mgmt.esc@rguktsklm.ac.in', 'Mgmt Esc', 'management', 1)"
+        );
+        $mgmtId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Plumbing'")->execute(['coord' => $coordId]);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Plumbing'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint($studentId, $deptId, 'Major leak', 'Pipe burst.');
+        $complaintId = (int) $complaint['id'];
+
+        try {
+            $this->service->returnToCoordinatorByManagement($complaintId, $mgmtId, 'Not escalated yet');
+            $this->fail('Expected RuntimeException when returning non-escalated complaint.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Only escalated complaints can be returned to the coordinator.', $e->getMessage());
+        }
+
+        $this->service->escalateByCoordinator($complaintId, $coordId, 'Needs management.');
+
+        try {
+            $this->service->escalateByCoordinator($complaintId, $coordId, 'Duplicate escalation');
+            $this->fail('Expected RuntimeException for duplicate escalation.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Complaint is already escalated.', $e->getMessage());
+        }
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Cannot resolve an escalated complaint.');
+        $this->service->resolveByCoordinator($complaintId, $coordId, 'Trying to bypass management');
+    }
+
+    public function testStudentIsolationAndStatusFiltering(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220783@rguktsklm.ac.in', 'Student A', 'student', 'S220783', 1)"
+        );
+        $studentA = (int) $this->pdo->lastInsertId();
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220784@rguktsklm.ac.in', 'Student B', 'student', 'S220784', 1)"
+        );
+        $studentB = (int) $this->pdo->lastInsertId();
+
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Water'")->fetchColumn();
+        $complaint = $this->service->submitComplaint($studentA, $deptId, 'Water cooler', 'Not cooling.');
+        $complaintId = (int) $complaint['id'];
+
+        $this->assertNull($this->service->getStudentComplaintById($complaintId, $studentB));
+        $this->assertNotNull($this->service->getStudentComplaintById($complaintId, $studentA));
+        $this->assertCount(1, $this->service->getStudentComplaints($studentA));
+
+        $submitted = $this->service->getAllComplaints('SUBMITTED');
+        $ids = array_map(static fn (array $r): int => (int) $r['id'], $submitted);
+        $this->assertContains($complaintId, $ids);
+    }
 }

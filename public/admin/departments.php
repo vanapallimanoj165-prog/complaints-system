@@ -6,6 +6,7 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 
 use App\Admin\AdminService;
 use App\Auth\AuthMiddleware;
+use App\Auth\SessionManager;
 use App\Config\Database;
 use Throwable;
 
@@ -18,10 +19,19 @@ $success = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = (string) ($_POST['action'] ?? '');
     try {
+        SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
         if ($action === 'create') {
             $coordId = isset($_POST['coordinator_id']) && $_POST['coordinator_id'] !== '' ? (int) $_POST['coordinator_id'] : null;
             $adminService->createDepartment((string) ($_POST['name'] ?? ''), $coordId);
             $success = 'Department created.';
+        } elseif ($action === 'create_with_coordinator') {
+            $adminService->createDepartmentWithCoordinator(
+                (string) ($_POST['name'] ?? ''),
+                (string) ($_POST['coordinator_email'] ?? ''),
+                (string) ($_POST['coordinator_name'] ?? ''),
+                (string) ($_POST['coordinator_password'] ?? '')
+            );
+            $success = 'Department and coordinator account created.';
         } elseif ($action === 'update') {
             $coordId = isset($_POST['coordinator_id']) && $_POST['coordinator_id'] !== '' ? (int) $_POST['coordinator_id'] : null;
             $adminService->updateDepartment(
@@ -65,8 +75,34 @@ $coordinators = $adminService->getActiveCoordinators();
 
     <div class="card shadow-sm mb-4">
         <div class="card-body">
-            <h2 class="h6 mb-3">Add Department</h2>
+            <h2 class="h6 mb-3">Create Department with New Coordinator Credentials</h2>
             <form method="POST" action="/admin/departments.php" class="row g-2">
+                <?= SessionManager::csrfField() ?>
+                <input type="hidden" name="action" value="create_with_coordinator">
+                <div class="col-md-3">
+                    <input type="text" name="name" class="form-control" placeholder="Department Name" required>
+                </div>
+                <div class="col-md-2">
+                    <input type="text" name="coordinator_name" class="form-control" placeholder="Coordinator Name" required>
+                </div>
+                <div class="col-md-3">
+                    <input type="email" name="coordinator_email" class="form-control" placeholder="coord.dept@rguktsklm.ac.in" required>
+                </div>
+                <div class="col-md-2">
+                    <input type="password" name="coordinator_password" class="form-control" placeholder="Password (min 6)" minlength="6" required>
+                </div>
+                <div class="col-md-2">
+                    <button type="submit" class="btn btn-success w-100">Create Both</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+        <div class="card-body">
+            <h2 class="h6 mb-3">Add Department (Existing Coordinator)</h2>
+            <form method="POST" action="/admin/departments.php" class="row g-2">
+                <?= SessionManager::csrfField() ?>
                 <input type="hidden" name="action" value="create">
                 <div class="col-md-5">
                     <input type="text" name="name" class="form-control" placeholder="Department Name" required>
@@ -100,6 +136,7 @@ $coordinators = $adminService->getActiveCoordinators();
                 <?php foreach ($departments as $d): ?>
                     <tr>
                         <form method="POST" action="/admin/departments.php">
+                            <?= SessionManager::csrfField() ?>
                             <input type="hidden" name="action" value="update">
                             <input type="hidden" name="department_id" value="<?= (int) $d['id'] ?>">
                             <td>

@@ -19,6 +19,15 @@ final class ValidatorTest extends TestCase
         $this->assertFalse(Validator::isAllowedEmail('not-an-email'));
     }
 
+    public function testDefaultStudentEmail(): void
+    {
+        $this->assertTrue(Validator::isDefaultStudentEmail('s220001@rguktsklm.ac.in'));
+        $this->assertTrue(Validator::isDefaultStudentEmail('S220001@RGUKTSKLM.AC.IN'));
+        $this->assertTrue(Validator::isDefaultStudentEmail('student@rguktsklm.ac.in'));
+        $this->assertFalse(Validator::isDefaultStudentEmail('admin@rguktsklm.ac.in'));
+        $this->assertFalse(Validator::isDefaultStudentEmail('s220001@gmail.com'));
+    }
+
     public function testRollNumberValidation(): void
     {
         $this->assertTrue(Validator::isValidRollNumber('S220001'));

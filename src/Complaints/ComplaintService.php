@@ -283,6 +283,10 @@ final class ComplaintService
             throw new RuntimeException('Complaint is already resolved.');
         }
 
+        if ($complaint['status'] === 'ESCALATED') {
+            throw new RuntimeException('Cannot resolve an escalated complaint.');
+        }
+
         $this->transitionComplaint($complaint, $coordinatorId, 'RESOLVED', $coordinatorId, $remarks, true);
     }
 
@@ -303,6 +307,10 @@ final class ComplaintService
 
         if ($complaint['status'] === 'RESOLVED') {
             throw new RuntimeException('Cannot escalate a resolved complaint.');
+        }
+
+        if ($complaint['status'] === 'ESCALATED') {
+            throw new RuntimeException('Complaint is already escalated.');
         }
 
         $mgmtStmt = $this->pdo->query("SELECT id FROM users WHERE role = 'management' AND is_active = 1 ORDER BY id ASC LIMIT 1");
@@ -520,6 +528,10 @@ final class ComplaintService
 
         if ($complaint['status'] === 'RESOLVED') {
             throw new RuntimeException('Cannot return a resolved complaint.');
+        }
+
+        if ($complaint['status'] !== 'ESCALATED') {
+            throw new RuntimeException('Only escalated complaints can be returned to the coordinator.');
         }
 
         $coordinatorId = $complaint['department_coordinator_id'] !== null

@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../vendor/autoload.php';
 
 use App\Auth\AuthMiddleware;
+use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
 use Throwable;
@@ -29,6 +30,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $remarks = (string) ($_POST['remarks'] ?? '');
 
     try {
+        SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
         if ($action === 'in_progress') {
             $service->markInProgressByCoordinator($complaintId, (int) $user['id'], $remarks);
             $success = 'Complaint marked as IN_PROGRESS.';
@@ -93,6 +95,7 @@ $history = $service->getComplaintHistory($complaintId);
             <div class="card-body">
                 <h2 class="h5 mb-3">Coordinator Actions</h2>
                 <form method="POST" action="/coordinator/complaint-details.php?id=<?= (int) $complaint['id'] ?>">
+                    <?= SessionManager::csrfField() ?>
                     <div class="mb-3">
                         <label for="remarks" class="form-label">Remarks / Resolution / Escalation Reason</label>
                         <textarea class="form-control" id="remarks" name="remarks" rows="3" placeholder="Required for Resolve and Escalate"></textarea>

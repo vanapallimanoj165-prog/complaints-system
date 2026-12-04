@@ -16,6 +16,7 @@ if ($user !== null) {
 
 $clientId = Env::get('GOOGLE_CLIENT_ID', '');
 $allowedDomain = Env::get('ALLOWED_EMAIL_DOMAIN', 'rguktsklm.ac.in');
+$isDev = Env::get('APP_ENV', 'production') === 'development';
 $error = $_GET['error'] ?? null;
 ?>
 <!DOCTYPE html>
@@ -57,6 +58,22 @@ $error = $_GET['error'] ?? null;
                              data-logo_alignment="left">
                         </div>
                     </div>
+
+                    <?php if ($isDev): ?>
+                        <hr class="my-4">
+                        <p class="text-muted small mb-2">Development Test Login</p>
+                        <form method="POST" action="/auth/dev-login.php" class="text-start">
+                            <div class="mb-2">
+                                <label for="dev-email" class="form-label small mb-1">Email</label>
+                                <input type="email" id="dev-email" name="email" class="form-control form-control-sm" placeholder="coord.plumbing@rguktsklm.ac.in" required>
+                            </div>
+                            <div class="mb-3">
+                                <label for="dev-password" class="form-label small mb-1">Password</label>
+                                <input type="password" id="dev-password" name="password" class="form-control form-control-sm" required>
+                            </div>
+                            <button type="submit" class="btn btn-outline-secondary btn-sm w-100">Sign In (Dev)</button>
+                        </form>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>

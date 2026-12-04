@@ -76,4 +76,97 @@ final class FeedbackAndAdminTest extends TestCase
         $this->expectExceptionMessage('Feedback has already been submitted');
         $this->feedbackService->submitFeedback($complaintId, $studentId, 4, 'Duplicate');
     }
+
+    public function testAdminCreatesAdministratorWithPasswordAndDepartmentWithCoordinatorCredentials(): void
+    {
+        $adminId = $this->adminService->createUser('it.lead@rguktsklm.ac.in', 'IT Lead', 'admin', null, 'Secret@123');
+        $hash = (string) $this->pdo->query("SELECT password_hash FROM users WHERE id = {$adminId}")->fetchColumn();
+        $this->assertTrue(password_verify('Secret@123', $hash));
+
+        $this->adminService->setUserPassword($adminId, 'Updated@456');
+        $updatedHash = (string) $this->pdo->query("SELECT password_hash FROM users WHERE id = {$adminId}")->fetchColumn();
+        $this->assertTrue(password_verify('Updated@456', $updatedHash));
+
+        $deptId = $this->adminService->createDepartmentWithCoordinator(
+            'Sanitation',
+            'coord.sanitation@rguktsklm.ac.in',
+            'Sanitation Coord',
+            'Sanit@123'
+        );
+
+        $depts = $this->adminService->getAllDepartments();
+        $found = array_values(array_filter($depts, static fn (array $d): bool => (int) $d['id'] === $deptId));
+        $this->assertCount(1, $found);
+        $this->assertSame('Sanitation', $found[0]['name']);
+        $this->assertSame('Sanitation Coord', $found[0]['coordinator_name']);
+
+        $coordId = (int) $found[0]['coordinator_id'];
+        $coordHash = (string) $this->pdo->query("SELECT password_hash FROM users WHERE id = {$coordId}")->fetchColumn();
+        $this->assertTrue(password_verify('Sanit@123', $coordHash));
+    }
+
+    public function testFeedbackValidationRules(): void
+    {
+        $studentId = $this->adminService->createUser('s220445@rguktsklm.ac.in', 'Student 445', 'student', 'S220445');
+        $otherStudentId = $this->adminService->createUser('s220446@rguktsklm.ac.in', 'Student 446', 'student', 'S220446');
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Water'")->fetchColumn();
+
+        $complaint = $this->complaintService->submitComplaint($studentId, $deptId, 'Filter', 'Needs cleaning.');
+        $complaintId = (int) $complaint['id'];
+
+        try {
+            $this->feedbackService->submitFeedback($complaintId, $studentId, 6, 'Too high');
+            $this->fail('Expected RuntimeException for invalid rating.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Rating must be between 1 and 5.', $e->getMessage());
+        }
+
+        try {
+            $this->feedbackService->submitFeedback($complaintId, $otherStudentId, 5, 'Wrong student');
+            $this->fail('Expected RuntimeException for wrong student.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Complaint not found or access denied.', $e->getMessage());
+        }
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Feedback can only be submitted after the complaint is resolved.');
+        $this->feedbackService->submitFeedback($complaintId, $studentId, 5, 'Too early');
+    }
+
+    public function testAdminValidationGuardsRejectDuplicatesAndInvalidCoordinators(): void
+    {
+        $studentId = $this->adminService->createUser('s220447@rguktsklm.ac.in', 'Student 447', 'student', 'S220447');
+
+        try {
+            $this->adminService->createUser('s220447@rguktsklm.ac.in', 'Dup Email', 'student', 'S220448');
+            $this->fail('Expected RuntimeException for duplicate email.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('A user with this email already exists.', $e->getMessage());
+        }
+
+        try {
+            $this->adminService->createUser('s220449@rguktsklm.ac.in', 'Dup Roll', 'student', 'S220447');
+            $this->fail('Expected RuntimeException for duplicate roll number.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('A student with this roll number already exists.', $e->getMessage());
+        }
+
+        try {
+            $this->adminService->setUserPassword($studentId, 'Pass@123');
+            $this->fail('Expected RuntimeException when setting password for student.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Students sign in with Google and do not use passwords.', $e->getMessage());
+        }
+
+        try {
+            $this->adminService->createDepartment('Invalid Coord Dept', $studentId);
+            $this->fail('Expected RuntimeException when assigning student as coordinator.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Selected coordinator is invalid or inactive.', $e->getMessage());
+        }
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('A department with this name already exists.');
+        $this->adminService->createDepartment('Water');
+    }
 }

@@ -1,0 +1,17 @@
+Options -Indexes
+
+# Protect sensitive root files and directories if deployed inside public_html
+<FilesMatch "^(\.env|\.env\.example|\.gitignore|composer\.(json|lock)|phpunit\.xml|dev-accounts\.json)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct HTTP access to internal directories
+    RewriteRule ^(src|vendor|database|tests|\.git)/ - [F,L]
+
+    # Route requests to public/ if not already under public/
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

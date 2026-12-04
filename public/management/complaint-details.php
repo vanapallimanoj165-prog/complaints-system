@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../vendor/autoload.php';
 
 use App\Auth\AuthMiddleware;
+use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
 use App\Feedback\FeedbackService;
@@ -32,6 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $remarks = (string) ($_POST['remarks'] ?? '');
 
     try {
+        SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
         if ($action === 'resolve') {
             $service->resolveByManagement($complaintId, (int) $user['id'], $remarks);
             $success = 'Complaint resolved.';
@@ -95,6 +97,7 @@ $feedback = $feedbackService->getFeedbackByComplaintId($complaintId);
             <div class="card-body">
                 <h2 class="h5 mb-3">Management Actions</h2>
                 <form method="POST" action="/management/complaint-details.php?id=<?= (int) $complaint['id'] ?>">
+                    <?= SessionManager::csrfField() ?>
                     <div class="mb-3">
                         <label for="remarks" class="form-label">Resolution Remarks / Return Reason</label>
                         <textarea class="form-control" id="remarks" name="remarks" rows="3" required placeholder="Required for Resolve or Return"></textarea>

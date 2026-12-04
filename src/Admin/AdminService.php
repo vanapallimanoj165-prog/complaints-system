@@ -21,7 +21,7 @@ final class AdminService
     public function getAllUsers(): array
     {
         return $this->pdo->query(
-            'SELECT id, email, name, role, roll_number, is_active, created_at FROM users ORDER BY role ASC, name ASC'
+            'SELECT id, email, name, role, roll_number, (password_hash IS NOT NULL) AS has_password, is_active, created_at FROM users ORDER BY role ASC, name ASC'
         )->fetchAll();
     }
 
@@ -35,8 +35,13 @@ final class AdminService
         )->fetchAll();
     }
 
-    public function createUser(string $email, string $name, string $role, ?string $rollNumber = null): int
-    {
+    public function createUser(
+        string $email,
+        string $name,
+        string $role,
+        ?string $rollNumber = null,
+        ?string $password = null
+    ): int {
         $email = strtolower(trim($email));
         $name = trim($name);
         $allowedDomain = Env::get('ALLOWED_EMAIL_DOMAIN', 'rguktsklm.ac.in') ?? 'rguktsklm.ac.in';
@@ -53,25 +58,75 @@ final class AdminService
             throw new RuntimeException('Invalid role.');
         }
 
+        $existingEmailStmt = $this->pdo->prepare('SELECT id FROM users WHERE email = :email LIMIT 1');
+        $existingEmailStmt->execute(['email' => $email]);
+        if ($existingEmailStmt->fetch()) {
+            throw new RuntimeException('A user with this email already exists.');
+        }
+
         $normalizedRoll = null;
         if ($role === 'student') {
             if ($rollNumber === null || !Validator::isValidRollNumber($rollNumber)) {
                 throw new RuntimeException('Valid student roll number (SXXYYYY) is required.');
             }
             $normalizedRoll = Validator::normalizeRollNumber($rollNumber);
+            $existingRollStmt = $this->pdo->prepare('SELECT id FROM users WHERE roll_number = :roll LIMIT 1');
+            $existingRollStmt->execute(['roll' => $normalizedRoll]);
+            if ($existingRollStmt->fetch()) {
+                throw new RuntimeException('A student with this roll number already exists.');
+            }
         }
 
+        $passwordHash = $role === 'student' ? null : $this->hashPasswordOrNull($password);
+
         $stmt = $this->pdo->prepare(
-            'INSERT INTO users (email, name, role, roll_number, is_active) VALUES (:email, :name, :role, :roll_number, 1)'
+            'INSERT INTO users (email, name, role, roll_number, password_hash, is_active) VALUES (:email, :name, :role, :roll_number, :password_hash, 1)'
         );
         $stmt->execute([
             'email' => $email,
             'name' => $name,
             'role' => $role,
             'roll_number' => $normalizedRoll,
+            'password_hash' => $passwordHash,
         ]);
 
         return (int) $this->pdo->lastInsertId();
+    }
+
+    public function setUserPassword(int $userId, string $password): void
+    {
+        $userStmt = $this->pdo->prepare('SELECT id, role FROM users WHERE id = :id LIMIT 1');
+        $userStmt->execute(['id' => $userId]);
+        $user = $userStmt->fetch();
+        if (!$user) {
+            throw new RuntimeException('User not found.');
+        }
+        if ($user['role'] === 'student') {
+            throw new RuntimeException('Students sign in with Google and do not use passwords.');
+        }
+
+        $passwordHash = $this->hashPasswordOrNull($password, true);
+        $stmt = $this->pdo->prepare('UPDATE users SET password_hash = :password_hash WHERE id = :id');
+        $stmt->execute([
+            'password_hash' => $passwordHash,
+            'id' => $userId,
+        ]);
+    }
+
+    private function hashPasswordOrNull(?string $password, bool $required = false): ?string
+    {
+        if ($password === null || trim($password) === '') {
+            if ($required) {
+                throw new RuntimeException('Password is required.');
+            }
+            return null;
+        }
+
+        if (strlen($password) < 6) {
+            throw new RuntimeException('Password must be at least 6 characters.');
+        }
+
+        return password_hash($password, PASSWORD_DEFAULT);
     }
 
     public function setUserActive(int $userId, bool $isActive): void
@@ -103,6 +158,14 @@ final class AdminService
             throw new RuntimeException('Department name is required.');
         }
 
+        $dupStmt = $this->pdo->prepare('SELECT id FROM departments WHERE name = :name LIMIT 1');
+        $dupStmt->execute(['name' => $name]);
+        if ($dupStmt->fetch()) {
+            throw new RuntimeException('A department with this name already exists.');
+        }
+
+        $this->assertValidCoordinator($coordinatorId);
+
         $stmt = $this->pdo->prepare('INSERT INTO departments (name, coordinator_id, is_active) VALUES (:name, :coordinator_id, 1)');
         $stmt->execute([
             'name' => $name,
@@ -112,12 +175,60 @@ final class AdminService
         return (int) $this->pdo->lastInsertId();
     }
 
+    /**
+     * Create a new coordinator account (with email & password) and a department assigned to them.
+     */
+    public function createDepartmentWithCoordinator(
+        string $departmentName,
+        string $coordinatorEmail,
+        string $coordinatorName,
+        string $coordinatorPassword
+    ): int {
+        $departmentName = trim($departmentName);
+        if ($departmentName === '') {
+            throw new RuntimeException('Department name is required.');
+        }
+
+        if (trim($coordinatorPassword) === '') {
+            throw new RuntimeException('Coordinator password is required.');
+        }
+
+        $startedTx = !$this->pdo->inTransaction();
+        if ($startedTx) {
+            $this->pdo->beginTransaction();
+        }
+
+        try {
+            $coordinatorId = $this->createUser(
+                $coordinatorEmail,
+                $coordinatorName,
+                'coordinator',
+                null,
+                $coordinatorPassword
+            );
+            $departmentId = $this->createDepartment($departmentName, $coordinatorId);
+
+            if ($startedTx) {
+                $this->pdo->commit();
+            }
+
+            return $departmentId;
+        } catch (\Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
     public function updateDepartment(int $departmentId, string $name, ?int $coordinatorId, bool $isActive): void
     {
         $name = trim($name);
         if ($name === '') {
             throw new RuntimeException('Department name is required.');
         }
+
+        $this->assertValidCoordinator($coordinatorId);
 
         $stmt = $this->pdo->prepare(
             'UPDATE departments SET name = :name, coordinator_id = :coordinator_id, is_active = :is_active WHERE id = :id'
@@ -128,5 +239,18 @@ final class AdminService
             'is_active' => $isActive ? 1 : 0,
             'id' => $departmentId,
         ]);
+    }
+
+    private function assertValidCoordinator(?int $coordinatorId): void
+    {
+        if ($coordinatorId === null) {
+            return;
+        }
+
+        $stmt = $this->pdo->prepare("SELECT id FROM users WHERE id = :id AND role = 'coordinator' AND is_active = 1 LIMIT 1");
+        $stmt->execute(['id' => $coordinatorId]);
+        if (!$stmt->fetch()) {
+            throw new RuntimeException('Selected coordinator is invalid or inactive.');
+        }
     }
 }

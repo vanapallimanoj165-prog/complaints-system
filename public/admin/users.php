@@ -6,6 +6,7 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 
 use App\Admin\AdminService;
 use App\Auth\AuthMiddleware;
+use App\Auth\SessionManager;
 use App\Config\Database;
 use Throwable;
 
@@ -18,14 +19,19 @@ $success = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = (string) ($_POST['action'] ?? '');
     try {
+        SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
         if ($action === 'create') {
             $adminService->createUser(
                 (string) ($_POST['email'] ?? ''),
                 (string) ($_POST['name'] ?? ''),
                 (string) ($_POST['role'] ?? 'student'),
-                isset($_POST['roll_number']) && $_POST['roll_number'] !== '' ? (string) $_POST['roll_number'] : null
+                isset($_POST['roll_number']) && $_POST['roll_number'] !== '' ? (string) $_POST['roll_number'] : null,
+                isset($_POST['password']) && $_POST['password'] !== '' ? (string) $_POST['password'] : null
             );
             $success = 'User created.';
+        } elseif ($action === 'set_password') {
+            $adminService->setUserPassword((int) ($_POST['user_id'] ?? 0), (string) ($_POST['password'] ?? ''));
+            $success = 'Password updated.';
         } elseif ($action === 'toggle_active') {
             $adminService->setUserActive((int) ($_POST['user_id'] ?? 0), (bool) ($_POST['is_active'] ?? 0));
             $success = 'User status updated.';
@@ -62,8 +68,9 @@ $users = $adminService->getAllUsers();
 
     <div class="card shadow-sm mb-4">
         <div class="card-body">
-            <h2 class="h6 mb-3">Add User</h2>
+            <h2 class="h6 mb-3">Add Administrator / Staff</h2>
             <form method="POST" action="/admin/users.php" class="row g-2">
+                <?= SessionManager::csrfField() ?>
                 <input type="hidden" name="action" value="create">
                 <div class="col-md-3">
                     <input type="email" name="email" class="form-control" placeholder="user@rguktsklm.ac.in" required>
@@ -73,14 +80,13 @@ $users = $adminService->getAllUsers();
                 </div>
                 <div class="col-md-2">
                     <select name="role" class="form-select" required>
-                        <option value="student">Student</option>
                         <option value="coordinator">Coordinator</option>
                         <option value="management">Management</option>
                         <option value="admin">IT Admin</option>
                     </select>
                 </div>
                 <div class="col-md-2">
-                    <input type="text" name="roll_number" class="form-control" placeholder="S220001 (students)">
+                    <input type="password" name="password" class="form-control" placeholder="Password (min 6)" minlength="6">
                 </div>
                 <div class="col-md-2">
                     <button type="submit" class="btn btn-primary w-100">Create</button>
@@ -97,8 +103,9 @@ $users = $adminService->getAllUsers();
                     <th>Email</th>
                     <th>Role</th>
                     <th>Roll Number</th>
+                    <th>Password</th>
                     <th>Status</th>
-                    <th></th>
+                    <th>Actions</th>
                 </tr>
             </thead>
             <tbody>
@@ -108,9 +115,24 @@ $users = $adminService->getAllUsers();
                         <td><?= htmlspecialchars($u['email']) ?></td>
                         <td><span class="badge bg-info text-dark"><?= htmlspecialchars($u['role']) ?></span></td>
                         <td><?= htmlspecialchars((string) ($u['roll_number'] ?? '-')) ?></td>
-                        <td><?= (int) $u['is_active'] === 1 ? '<span class="badge bg-success">Active</span>' : '<span class="badge bg-secondary">Inactive</span>' ?></td>
                         <td>
+                            <?= (int) ($u['has_password'] ?? 0) === 1
+                                ? '<span class="badge bg-primary">Set</span>'
+                                : '<span class="badge bg-light text-dark border">None</span>' ?>
+                        </td>
+                        <td><?= (int) $u['is_active'] === 1 ? '<span class="badge bg-success">Active</span>' : '<span class="badge bg-secondary">Inactive</span>' ?></td>
+                        <td class="d-flex gap-1 align-items-center">
+                            <?php if ($u['role'] !== 'student'): ?>
+                                <form method="POST" action="/admin/users.php" class="d-inline-flex gap-1">
+                                    <?= SessionManager::csrfField() ?>
+                                    <input type="hidden" name="action" value="set_password">
+                                    <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
+                                    <input type="password" name="password" class="form-control form-control-sm" style="width: 130px;" placeholder="New password" minlength="6" required>
+                                    <button type="submit" class="btn btn-sm btn-outline-primary">Set</button>
+                                </form>
+                            <?php endif; ?>
                             <form method="POST" action="/admin/users.php" class="d-inline">
+                                <?= SessionManager::csrfField() ?>
                                 <input type="hidden" name="action" value="toggle_active">
                                 <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
                                 <input type="hidden" name="is_active" value="<?= (int) $u['is_active'] === 1 ? 0 : 1 ?>">

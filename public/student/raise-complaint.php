@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../../vendor/autoload.php';
 
 use App\Auth\AuthMiddleware;
+use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
 use Throwable;
@@ -24,6 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $description = (string) ($_POST['description'] ?? '');
 
     try {
+        SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
         $complaint = $service->submitComplaint(
             (int) $user['id'],
             (int) $departmentId,
@@ -69,6 +71,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <?php endif; ?>
 
                     <form method="POST" action="/student/raise-complaint.php">
+                        <?= SessionManager::csrfField() ?>
                         <div class="mb-3">
                             <label for="department_id" class="form-label">Department</label>
                             <select class="form-select" id="department_id" name="department_id" required>

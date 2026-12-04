@@ -50,6 +50,23 @@ final class AuthServiceTest extends TestCase
         $this->authService->authenticateWithVerifiedEmail('unknown@rguktsklm.ac.in');
     }
 
+    public function testUnregisteredStudentEmailStartingWithSIsAutoRegistered(): void
+    {
+        $email = 's220888@rguktsklm.ac.in';
+        $user = $this->authService->authenticateWithVerifiedEmail($email, 'Auto Student');
+
+        $this->assertSame($email, $user['email']);
+        $this->assertSame('Auto Student', $user['name']);
+        $this->assertSame('student', $user['role']);
+        $this->assertSame('S220888', $user['roll_number']);
+        $this->assertSame(1, (int) $user['is_active']);
+
+        $other = $this->authService->authenticateWithVerifiedEmail('s.custom@rguktsklm.ac.in');
+        $this->assertSame('student', $other['role']);
+        $this->assertNull($other['roll_number']);
+        $this->assertSame('S.CUSTOM', $other['name']);
+    }
+
     public function testInactiveUserIsRejected(): void
     {
         $stmt = $this->pdo->prepare(

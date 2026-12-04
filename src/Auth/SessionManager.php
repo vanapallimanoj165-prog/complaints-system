@@ -4,15 +4,46 @@ declare(strict_types=1);
 
 namespace App\Auth;
 
+use App\Config\Env;
+use RuntimeException;
+
 final class SessionManager
 {
     public static function start(): void
     {
         if (session_status() === PHP_SESSION_NONE) {
+            $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
+                || str_starts_with((string) Env::get('APP_URL', ''), 'https://');
+
             session_start([
                 'cookie_httponly' => true,
                 'cookie_samesite' => 'Lax',
+                'cookie_secure' => $isHttps,
+                'use_strict_mode' => true,
             ]);
+        }
+    }
+
+    public static function csrfToken(): string
+    {
+        self::start();
+        if (empty($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token'])) {
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        }
+        return $_SESSION['csrf_token'];
+    }
+
+    public static function csrfField(): string
+    {
+        return '<input type="hidden" name="_csrf" value="' . htmlspecialchars(self::csrfToken(), ENT_QUOTES, 'UTF-8') . '">';
+    }
+
+    public static function verifyCsrfOrFail(?string $token): void
+    {
+        $expected = self::csrfToken();
+        if ($token === null || $token === '' || !hash_equals($expected, $token)) {
+            throw new RuntimeException('Invalid or expired security token. Please refresh and try again.');
         }
     }
 

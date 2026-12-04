@@ -94,4 +94,19 @@ final class NotificationServiceTest extends TestCase
         $this->assertSame('FAILED', $row['status']);
         $this->assertSame('SMTP connection refused', $row['error_message']);
     }
+
+    public function testEmptyRecipientEmailIsIgnored(): void
+    {
+        $called = false;
+        $notifier = new NotificationService($this->pdo, function () use (&$called): void {
+            $called = true;
+        });
+
+        $beforeCount = (int) $this->pdo->query('SELECT COUNT(*) FROM notifications')->fetchColumn();
+        $notifier->send(1, '   ', 'COMPLAINT_SUBMITTED', 'Subject', 'Body');
+        $afterCount = (int) $this->pdo->query('SELECT COUNT(*) FROM notifications')->fetchColumn();
+
+        $this->assertFalse($called);
+        $this->assertSame($beforeCount, $afterCount);
+    }
 }
