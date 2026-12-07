@@ -8,6 +8,7 @@ use App\Auth\AuthMiddleware;
 use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
+use App\Uploads\ImageUploadService;
 use App\View\Layout;
 
 $user = AuthMiddleware::requireRole(['coordinator']);
@@ -40,12 +41,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $success = 'Complaint marked as In Progress.';
             $remarks = '';
         } elseif ($action === 'resolve') {
-            $service->resolveByCoordinator($complaintId, (int) $user['id'], $remarks);
+            $uploader = new ImageUploadService();
+            $resolutionImage = $uploader->upload($_FILES['resolution_image'] ?? null, 'resolved');
+            $service->resolveByCoordinator($complaintId, (int) $user['id'], $remarks, $resolutionImage);
             $success = 'Complaint resolved.';
             $remarks = '';
         } elseif ($action === 'escalate') {
             $service->escalateByCoordinator($complaintId, (int) $user['id'], $remarks);
             $success = 'Complaint escalated to College Management.';
+            $remarks = '';
+        } elseif ($action === 'update_priority') {
+            $service->updatePriority($complaintId, (int) $user['id'], (string) ($_POST['priority'] ?? 'MEDIUM'), $remarks);
+            $success = 'Complaint priority updated.';
             $remarks = '';
         } else {
             throw new RuntimeException('Invalid action.');
@@ -84,7 +91,10 @@ $history = $service->getComplaintHistory($complaintId);
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-start mb-2">
                 <h1 class="h4 mb-0"><?= Layout::e($complaint['title']) ?></h1>
-                <?= Layout::statusBadge($complaint['status']) ?>
+                <div class="d-flex gap-2">
+                    <?= Layout::priorityBadge((string) ($complaint['priority'] ?? 'MEDIUM')) ?>
+                    <?= Layout::statusBadge($complaint['status']) ?>
+                </div>
             </div>
             <p class="text-muted small mb-3">
                 Token: <code><?= Layout::e($complaint['token']) ?></code> |
@@ -92,6 +102,26 @@ $history = $service->getComplaintHistory($complaintId);
                 Department: <strong><?= Layout::e($complaint['department_name']) ?></strong>
             </p>
             <p class="mb-0"><?= nl2br(Layout::e($complaint['description'])) ?></p>
+            <?php if (!empty($complaint['complaint_image']) || !empty($complaint['resolution_image'])): ?>
+                <div class="row g-3 mt-3">
+                    <?php if (!empty($complaint['complaint_image'])): ?>
+                        <div class="col-md-6">
+                            <div class="small text-muted mb-1 fw-semibold">Complaint Photo (Before)</div>
+                            <a href="<?= Layout::e($complaint['complaint_image']) ?>" target="_blank" rel="noopener">
+                                <img src="<?= Layout::e($complaint['complaint_image']) ?>" alt="Complaint photo" class="img-fluid rounded border" style="max-height: 280px;">
+                            </a>
+                        </div>
+                    <?php endif; ?>
+                    <?php if (!empty($complaint['resolution_image'])): ?>
+                        <div class="col-md-6">
+                            <div class="small text-muted mb-1 fw-semibold">Resolution Proof (After)</div>
+                            <a href="<?= Layout::e($complaint['resolution_image']) ?>" target="_blank" rel="noopener">
+                                <img src="<?= Layout::e($complaint['resolution_image']) ?>" alt="Resolution proof" class="img-fluid rounded border" style="max-height: 280px;">
+                            </a>
+                        </div>
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -99,11 +129,15 @@ $history = $service->getComplaintHistory($complaintId);
         <div class="card shadow-sm mb-4">
             <div class="card-body">
                 <h2 class="h5 mb-3">Coordinator Actions</h2>
-                <form method="POST" action="/coordinator/complaint-details.php?id=<?= (int) $complaint['id'] ?>" id="coordActionForm">
+                <form method="POST" action="/coordinator/complaint-details.php?id=<?= (int) $complaint['id'] ?>" id="coordActionForm" enctype="multipart/form-data">
                     <?= SessionManager::csrfField() ?>
                     <div class="mb-3">
                         <label for="remarks" class="form-label">Remarks / Resolution / Escalation Reason</label>
                         <textarea class="form-control" id="remarks" name="remarks" rows="3" placeholder="Optional for In Progress; required for Resolve and Escalate"><?= Layout::e($remarks) ?></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label for="resolution_image" class="form-label">Resolution Proof Photo (optional when resolving, JPG/PNG/WEBP, max 5 MB)</label>
+                        <input type="file" class="form-control" id="resolution_image" name="resolution_image" accept="image/jpeg,image/png,image/webp">
                     </div>
                     <div class="d-flex flex-wrap gap-2">
                         <?php if ($complaint['status'] !== 'IN_PROGRESS'): ?>
@@ -111,6 +145,26 @@ $history = $service->getComplaintHistory($complaintId);
                         <?php endif; ?>
                         <button type="submit" name="action" value="resolve" class="btn btn-success" data-require-remarks="1" data-confirm="Mark this complaint as resolved?">Resolve Complaint</button>
                         <button type="submit" name="action" value="escalate" class="btn btn-danger" data-require-remarks="1" data-confirm="Escalate this complaint to College Management?">Escalate to Management</button>
+                    </div>
+                </form>
+                <hr class="my-3">
+                <form method="POST" action="/coordinator/complaint-details.php?id=<?= (int) $complaint['id'] ?>" class="row g-2 align-items-end">
+                    <?= SessionManager::csrfField() ?>
+                    <input type="hidden" name="action" value="update_priority">
+                    <div class="col-md-4">
+                        <label for="coord_priority" class="form-label small mb-1">Adjust Priority</label>
+                        <select id="coord_priority" name="priority" class="form-select form-select-sm">
+                            <?php foreach (ComplaintService::PRIORITIES as $pr): ?>
+                                <option value="<?= $pr ?>" <?= ($complaint['priority'] ?? 'MEDIUM') === $pr ? 'selected' : '' ?>><?= $pr ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-5">
+                        <label for="coord_priority_remarks" class="form-label small mb-1">Reason (optional)</label>
+                        <input type="text" id="coord_priority_remarks" name="remarks" class="form-control form-control-sm" placeholder="Reason for priority change">
+                    </div>
+                    <div class="col-md-3">
+                        <button type="submit" class="btn btn-sm btn-outline-primary w-100">Update Priority</button>
                     </div>
                 </form>
             </div>

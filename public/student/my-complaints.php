@@ -12,7 +12,9 @@ use App\View\Layout;
 $user = AuthMiddleware::requireRole(['student']);
 
 $allowedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'ESCALATED', 'RETURNED', 'RESOLVED'];
+$allowedPriorities = ['URGENT', 'HIGH', 'MEDIUM', 'LOW'];
 $statusFilter = isset($_GET['status']) && in_array($_GET['status'], $allowedStatuses, true) ? $_GET['status'] : '';
+$priorityFilter = isset($_GET['priority']) && in_array($_GET['priority'], $allowedPriorities, true) ? $_GET['priority'] : '';
 $search = trim((string) ($_GET['q'] ?? ''));
 
 try {
@@ -23,8 +25,11 @@ try {
     Layout::renderErrorPage(500, 'Unable to Load Complaints', 'We could not load your complaints right now. Please try again.', $user);
 }
 
-$filtered = array_values(array_filter($allComplaints, static function (array $c) use ($statusFilter, $search): bool {
+$filtered = array_values(array_filter($allComplaints, static function (array $c) use ($statusFilter, $priorityFilter, $search): bool {
     if ($statusFilter !== '' && $c['status'] !== $statusFilter) {
+        return false;
+    }
+    if ($priorityFilter !== '' && ($c['priority'] ?? 'MEDIUM') !== $priorityFilter) {
         return false;
     }
     if ($search !== '') {
@@ -63,9 +68,15 @@ $complaints = array_slice($filtered, ($page - 1) * $perPage, $perPage);
                     <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
                 <?php endforeach; ?>
             </select>
+            <select name="priority" class="form-select form-select-sm" style="width: auto;">
+                <option value="">All Priorities</option>
+                <?php foreach ($allowedPriorities as $pr): ?>
+                    <option value="<?= $pr ?>" <?= $priorityFilter === $pr ? 'selected' : '' ?>><?= $pr ?></option>
+                <?php endforeach; ?>
+            </select>
             <input type="search" name="q" value="<?= Layout::e($search) ?>" class="form-control form-control-sm" placeholder="Search token, title, dept..." style="width: 220px;">
             <button type="submit" class="btn btn-sm btn-outline-primary">Filter</button>
-            <?php if ($statusFilter !== '' || $search !== ''): ?>
+            <?php if ($statusFilter !== '' || $priorityFilter !== '' || $search !== ''): ?>
                 <a href="/student/my-complaints.php" class="btn btn-sm btn-outline-secondary">Reset</a>
             <?php endif; ?>
         </form>
@@ -88,6 +99,7 @@ $complaints = array_slice($filtered, ($page - 1) * $perPage, $perPage);
                         <th>Token</th>
                         <th>Title</th>
                         <th>Department</th>
+                        <th>Priority</th>
                         <th>Status</th>
                         <th>Submitted</th>
                         <th></th>
@@ -99,6 +111,7 @@ $complaints = array_slice($filtered, ($page - 1) * $perPage, $perPage);
                             <td><code><?= Layout::e($c['token']) ?></code></td>
                             <td><?= Layout::e($c['title']) ?></td>
                             <td><?= Layout::e($c['department_name']) ?></td>
+                            <td><?= Layout::priorityBadge((string) ($c['priority'] ?? 'MEDIUM')) ?></td>
                             <td><?= Layout::statusBadge($c['status']) ?></td>
                             <td class="small text-muted"><?= Layout::e($c['created_at']) ?></td>
                             <td class="text-end">
@@ -109,7 +122,7 @@ $complaints = array_slice($filtered, ($page - 1) * $perPage, $perPage);
                 </tbody>
             </table>
         </div>
-        <?php Layout::renderPagination($page, $totalPages, ['status' => $statusFilter, 'q' => $search]); ?>
+        <?php Layout::renderPagination($page, $totalPages, ['status' => $statusFilter, 'priority' => $priorityFilter, 'q' => $search]); ?>
     <?php endif; ?>
 </div>
 <?php Layout::renderScripts(); ?>

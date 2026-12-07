@@ -109,4 +109,54 @@ final class NotificationServiceTest extends TestCase
         $this->assertFalse($called);
         $this->assertSame($beforeCount, $afterCount);
     }
+
+    public function testBuildComplaintEmailRendersHtmlAndTextWithEscaping(): void
+    {
+        $email = NotificationService::buildComplaintEmail(
+            'Complaint Submitted',
+            'Your complaint was logged.',
+            [
+                'Token' => 'CMP-20261207-ABC123',
+                'Title' => '<script>alert(1)</script>',
+                'Department' => 'Electrical',
+            ],
+            'http://localhost:8000/student/complaint-details.php?id=10'
+        );
+
+        $this->assertStringContainsString('CMP-20261207-ABC123', $email['text']);
+        $this->assertStringContainsString('http://localhost:8000/student/complaint-details.php?id=10', $email['text']);
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $email['html']);
+        $this->assertStringNotContainsString('<script>alert(1)</script>', $email['html']);
+        $this->assertStringContainsString('View Complaint', $email['html']);
+    }
+
+    public function testRetryFailedNotificationSucceedsAndClearsError(): void
+    {
+        $shouldFail = true;
+        $notifier = new NotificationService($this->pdo, function () use (&$shouldFail): void {
+            if ($shouldFail) {
+                throw new RuntimeException('Temporary SMTP failure');
+            }
+        });
+        $service = new ComplaintService($this->pdo, $notifier);
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220557@rguktsklm.ac.in', 'Student 557', 'student', 'S220557', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Plumbing'")->fetchColumn();
+
+        $complaint = $service->submitComplaint($studentId, $deptId, 'Tap broken', 'Needs replacement.');
+        $row = $this->pdo->query("SELECT id, status FROM notifications WHERE complaint_id = {$complaint['id']} LIMIT 1")->fetch();
+        $this->assertSame('FAILED', $row['status']);
+
+        $shouldFail = false;
+        $retried = $notifier->retry((int) $row['id']);
+        $this->assertTrue($retried);
+
+        $updated = $this->pdo->query("SELECT status, error_message, sent_at FROM notifications WHERE id = {$row['id']}")->fetch();
+        $this->assertSame('SENT', $updated['status']);
+        $this->assertNull($updated['error_message']);
+        $this->assertNotNull($updated['sent_at']);
+    }
 }

@@ -6,6 +6,7 @@ namespace Tests\Integration;
 
 use App\Complaints\ComplaintService;
 use App\Config\Database;
+use App\Notifications\NotificationService;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -20,7 +21,9 @@ final class ComplaintServiceTest extends TestCase
         Database::resetConnection();
         $this->pdo = Database::getConnection();
         $this->pdo->beginTransaction();
-        $this->service = new ComplaintService($this->pdo);
+        $notifier = new NotificationService($this->pdo, static function (): void {
+        });
+        $this->service = new ComplaintService($this->pdo, $notifier);
     }
 
     protected function tearDown(): void
@@ -247,5 +250,89 @@ final class ComplaintServiceTest extends TestCase
         $submitted = $this->service->getAllComplaints('SUBMITTED');
         $ids = array_map(static fn (array $r): int => (int) $r['id'], $submitted);
         $this->assertContains($complaintId, $ids);
+    }
+
+    public function testPriorityCalculationCriteria(): void
+    {
+        $this->assertSame('LOW', ComplaintService::calculatePriority('Loose chair', 'Chair screw loose.', 'INDIVIDUAL', 'NORMAL'));
+        $this->assertSame('MEDIUM', ComplaintService::calculatePriority('Fan slow', 'Classroom fan is slow.', 'FLOOR_OR_CLASS', 'NORMAL'));
+        $this->assertSame('HIGH', ComplaintService::calculatePriority('Corridor dark', 'Lights out on block.', 'WHOLE_BLOCK', 'NORMAL'));
+        $this->assertSame('URGENT', ComplaintService::calculatePriority('Main gate broken', 'Gate not closing.', 'WHOLE_BLOCK', 'SOON'));
+        $this->assertSame('URGENT', ComplaintService::calculatePriority('Switchboard spark', 'Seeing sparks near room.', 'INDIVIDUAL', 'NORMAL'));
+        $this->assertSame('HIGH', ComplaintService::calculatePriority('No water', 'Tap dry since morning.', 'INDIVIDUAL', 'NORMAL'));
+    }
+
+    public function testComplaintsAreOrderedByPriorityAndStaffCanUpdatePriority(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220785@rguktsklm.ac.in', 'Student 785', 'student', 'S220785', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.prio@rguktsklm.ac.in', 'Prio Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Electrical'")->execute(['coord' => $coordId]);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Electrical'")->fetchColumn();
+
+        $low = $this->service->submitComplaint($studentId, $deptId, 'Dim bulb', 'Desk lamp dim.', 'INDIVIDUAL', 'NORMAL');
+        $urgent = $this->service->submitComplaint($studentId, $deptId, 'Wire spark', 'Short circuit in corridor.', 'INDIVIDUAL', 'NORMAL');
+        $high = $this->service->submitComplaint($studentId, $deptId, 'Block lights out', 'Whole block has no lights.', 'WHOLE_BLOCK', 'NORMAL');
+
+        $this->assertSame('LOW', $low['priority']);
+        $this->assertSame('URGENT', $urgent['priority']);
+        $this->assertSame('HIGH', $high['priority']);
+
+        $ordered = $this->service->getCoordinatorComplaints($coordId);
+        $this->assertSame('URGENT', $ordered[0]['priority']);
+        $this->assertSame('HIGH', $ordered[1]['priority']);
+        $this->assertSame('LOW', $ordered[2]['priority']);
+
+        $this->service->updatePriority((int) $low['id'], $coordId, 'HIGH', 'Affects study area.');
+        $updated = $this->service->getComplaintById((int) $low['id']);
+        $this->assertSame('HIGH', $updated['priority']);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Invalid priority level.');
+        $this->service->updatePriority((int) $low['id'], $coordId, 'CRITICAL');
+    }
+
+    public function testComplaintAndResolutionImagesAreSaved(): void
+    {
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220786@rguktsklm.ac.in', 'Student 786', 'student', 'S220786', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, is_active) VALUES ('coord.img@rguktsklm.ac.in', 'Img Coord', 'coordinator', 1)"
+        );
+        $coordId = (int) $this->pdo->lastInsertId();
+
+        $this->pdo->prepare("UPDATE departments SET coordinator_id = :coord WHERE name = 'Plumbing'")->execute(['coord' => $coordId]);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Plumbing'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint(
+            $studentId,
+            $deptId,
+            'Broken tap',
+            'Tap leaking.',
+            'INDIVIDUAL',
+            'NORMAL',
+            '/uploads/complaints/before.png'
+        );
+        $this->assertSame('/uploads/complaints/before.png', $complaint['complaint_image']);
+        $this->assertNull($complaint['resolution_image']);
+
+        $this->service->resolveByCoordinator(
+            (int) $complaint['id'],
+            $coordId,
+            'Replaced tap.',
+            '/uploads/complaints/after.png'
+        );
+
+        $resolved = $this->service->getStudentComplaintById((int) $complaint['id'], $studentId);
+        $this->assertSame('/uploads/complaints/before.png', $resolved['complaint_image']);
+        $this->assertSame('/uploads/complaints/after.png', $resolved['resolution_image']);
     }
 }

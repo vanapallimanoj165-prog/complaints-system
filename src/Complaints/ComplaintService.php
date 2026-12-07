@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Complaints;
 
+use App\Config\Env;
 use App\Notifications\NotificationService;
 use PDO;
 use RuntimeException;
@@ -12,11 +13,58 @@ final class ComplaintService
 {
     private readonly NotificationService $notifier;
 
+    public const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
+    public const IMPACT_SCOPES = ['INDIVIDUAL', 'FLOOR_OR_CLASS', 'WHOLE_BLOCK'];
+    public const URGENCIES = ['NORMAL', 'SOON', 'EMERGENCY'];
+
     public function __construct(
         private readonly PDO $pdo,
         ?NotificationService $notifier = null
     ) {
         $this->notifier = $notifier ?? new NotificationService($pdo);
+    }
+
+    public static function calculatePriority(
+        string $title,
+        string $description,
+        string $impactScope = 'INDIVIDUAL',
+        string $urgency = 'NORMAL'
+    ): string {
+        $text = mb_strtolower($title . ' ' . $description);
+
+        $urgentKeywords = ['fire', 'spark', 'short circuit', 'electric shock', 'shock', 'flood', 'burst', 'smoke', 'gas leak', 'collapse', 'medical'];
+        foreach ($urgentKeywords as $kw) {
+            if (str_contains($text, $kw)) {
+                return 'URGENT';
+            }
+        }
+
+        $score = match ($impactScope) {
+            'WHOLE_BLOCK' => 2,
+            'FLOOR_OR_CLASS' => 1,
+            default => 0,
+        };
+
+        $score += match ($urgency) {
+            'EMERGENCY' => 2,
+            'SOON' => 1,
+            default => 0,
+        };
+
+        $highKeywords = ['no water', 'water outage', 'power cut', 'no power', 'blackout', 'sewage', 'overflow', 'broken lock'];
+        foreach ($highKeywords as $kw) {
+            if (str_contains($text, $kw)) {
+                $score = max($score, 2);
+                break;
+            }
+        }
+
+        return match (true) {
+            $score >= 3 => 'URGENT',
+            $score === 2 => 'HIGH',
+            $score === 1 => 'MEDIUM',
+            default => 'LOW',
+        };
     }
 
     /**
@@ -36,8 +84,15 @@ final class ComplaintService
      *
      * @return array<string, mixed>
      */
-    public function submitComplaint(int $studentId, int $departmentId, string $title, string $description): array
-    {
+    public function submitComplaint(
+        int $studentId,
+        int $departmentId,
+        string $title,
+        string $description,
+        string $impactScope = 'INDIVIDUAL',
+        string $urgency = 'NORMAL',
+        ?string $complaintImage = null
+    ): array {
         $title = trim($title);
         $description = trim($description);
 
@@ -48,6 +103,15 @@ final class ComplaintService
         if ($description === '') {
             throw new RuntimeException('Description is required.');
         }
+
+        if (!in_array($impactScope, self::IMPACT_SCOPES, true)) {
+            $impactScope = 'INDIVIDUAL';
+        }
+        if (!in_array($urgency, self::URGENCIES, true)) {
+            $urgency = 'NORMAL';
+        }
+
+        $priority = self::calculatePriority($title, $description, $impactScope, $urgency);
 
         $deptStmt = $this->pdo->prepare(
             'SELECT d.id, d.is_active, u.id AS active_coordinator_id
@@ -71,8 +135,8 @@ final class ComplaintService
         }
         try {
             $insertStmt = $this->pdo->prepare(
-                'INSERT INTO complaints (token, student_id, department_id, assigned_to, title, description, status)
-                 VALUES (:token, :student_id, :department_id, :assigned_to, :title, :description, :status)'
+                'INSERT INTO complaints (token, student_id, department_id, assigned_to, title, description, priority, impact_scope, urgency, complaint_image, status)
+                 VALUES (:token, :student_id, :department_id, :assigned_to, :title, :description, :priority, :impact_scope, :urgency, :complaint_image, :status)'
             );
             $insertStmt->execute([
                 'token' => $token,
@@ -81,6 +145,10 @@ final class ComplaintService
                 'assigned_to' => $assignedTo,
                 'title' => $title,
                 'description' => $description,
+                'priority' => $priority,
+                'impact_scope' => $impactScope,
+                'urgency' => $urgency,
+                'complaint_image' => $complaintImage,
                 'status' => 'SUBMITTED',
             ]);
 
@@ -111,26 +179,54 @@ final class ComplaintService
         $created = $this->getStudentComplaintById($complaintId, $studentId)
             ?? throw new RuntimeException('Failed to load created complaint.');
 
+        $appUrl = rtrim((string) (Env::get('APP_URL', 'http://localhost:8000') ?? 'http://localhost:8000'), '/');
+
         $studentEmail = $this->getUserEmailById($studentId);
         if ($studentEmail !== null) {
+            $email = NotificationService::buildComplaintEmail(
+                'Complaint Submitted',
+                'Your complaint has been received and logged.',
+                [
+                    'Token' => (string) $created['token'],
+                    'Title' => (string) $created['title'],
+                    'Department' => (string) $created['department_name'],
+                    'Priority' => (string) $created['priority'],
+                    'Status' => 'SUBMITTED',
+                ],
+                "{$appUrl}/student/complaint-details.php?id={$complaintId}"
+            );
             $this->notifier->send(
                 $complaintId,
                 $studentEmail,
                 'COMPLAINT_SUBMITTED',
                 "Complaint Submitted: {$created['token']}",
-                "Your complaint \"{$created['title']}\" has been submitted with token {$created['token']}."
+                $email['text'],
+                $email['html']
             );
         }
 
         if ($assignedTo !== null) {
             $coordEmail = $this->getUserEmailById($assignedTo);
             if ($coordEmail !== null) {
+                $email = NotificationService::buildComplaintEmail(
+                    'New Complaint Assigned',
+                    'A new student complaint has been assigned to your department.',
+                    [
+                        'Token' => (string) $created['token'],
+                        'Title' => (string) $created['title'],
+                        'Department' => (string) $created['department_name'],
+                        'Priority' => (string) $created['priority'],
+                        'Status' => 'SUBMITTED',
+                    ],
+                    "{$appUrl}/coordinator/complaint-details.php?id={$complaintId}"
+                );
                 $this->notifier->send(
                     $complaintId,
                     $coordEmail,
                     'NEW_COMPLAINT_ASSIGNED',
                     "New Complaint Assigned: {$created['token']}",
-                    "A new complaint \"{$created['title']}\" ({$created['token']}) has been assigned to you."
+                    $email['text'],
+                    $email['html']
                 );
             }
         }
@@ -146,7 +242,7 @@ final class ComplaintService
     public function getStudentComplaints(int $studentId): array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT c.id, c.token, c.title, c.status, c.created_at, c.updated_at, c.resolved_at,
+            'SELECT c.id, c.token, c.title, c.priority, c.status, c.created_at, c.updated_at, c.resolved_at,
                     d.name AS department_name
              FROM complaints c
              INNER JOIN departments d ON d.id = c.department_id
@@ -204,13 +300,13 @@ final class ComplaintService
     public function getCoordinatorComplaints(int $coordinatorId): array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT c.id, c.token, c.title, c.status, c.created_at, c.updated_at,
+            "SELECT c.id, c.token, c.title, c.priority, c.status, c.created_at, c.updated_at,
                     d.name AS department_name, s.name AS student_name, s.roll_number AS student_roll_number
              FROM complaints c
              INNER JOIN departments d ON d.id = c.department_id
              INNER JOIN users s ON s.id = c.student_id
              WHERE d.coordinator_id = :coordinator_id OR c.assigned_to = :assigned_to
-             ORDER BY c.created_at DESC, c.id DESC'
+             ORDER BY FIELD(c.priority, 'URGENT', 'HIGH', 'MEDIUM', 'LOW') ASC, c.created_at DESC, c.id DESC"
         );
         $stmt->execute([
             'coordinator_id' => $coordinatorId,
@@ -272,8 +368,12 @@ final class ComplaintService
     /**
      * Coordinator resolves a complaint with mandatory resolution remarks.
      */
-    public function resolveByCoordinator(int $complaintId, int $coordinatorId, string $remarks): void
-    {
+    public function resolveByCoordinator(
+        int $complaintId,
+        int $coordinatorId,
+        string $remarks,
+        ?string $resolutionImage = null
+    ): void {
         $remarks = trim($remarks);
         if ($remarks === '') {
             throw new RuntimeException('Resolution remarks are required.');
@@ -292,7 +392,7 @@ final class ComplaintService
             throw new RuntimeException('Cannot resolve an escalated complaint.');
         }
 
-        $this->transitionComplaint($complaint, $coordinatorId, 'RESOLVED', $coordinatorId, $remarks, true);
+        $this->transitionComplaint($complaint, $coordinatorId, 'RESOLVED', $coordinatorId, $remarks, true, $resolutionImage);
     }
 
     /**
@@ -334,7 +434,8 @@ final class ComplaintService
         string $toStatus,
         ?int $toOwner,
         string $remarks,
-        bool $markResolved = false
+        bool $markResolved = false,
+        ?string $resolutionImage = null
     ): void {
         $ownTransaction = !$this->pdo->inTransaction();
         if ($ownTransaction) {
@@ -351,13 +452,18 @@ final class ComplaintService
 
             $sql = 'UPDATE complaints SET status = :status, assigned_to = :assigned_to'
                 . ($markResolved ? ', resolved_at = CURRENT_TIMESTAMP' : '')
+                . ($resolutionImage !== null ? ', resolution_image = :resolution_image' : '')
                 . ' WHERE id = :id';
-            $updateStmt = $this->pdo->prepare($sql);
-            $updateStmt->execute([
+            $params = [
                 'status' => $toStatus,
                 'assigned_to' => $toOwner,
                 'id' => (int) $complaint['id'],
-            ]);
+            ];
+            if ($resolutionImage !== null) {
+                $params['resolution_image'] = $resolutionImage;
+            }
+            $updateStmt = $this->pdo->prepare($sql);
+            $updateStmt->execute($params);
 
             $historyStmt = $this->pdo->prepare(
                 'INSERT INTO complaint_history (complaint_id, changed_by, from_status, to_status, from_owner, to_owner, remarks)
@@ -393,15 +499,32 @@ final class ComplaintService
     {
         $complaintId = (int) $complaint['id'];
         $token = (string) $complaint['token'];
+        $title = (string) ($complaint['title'] ?? '');
+        $department = (string) ($complaint['department_name'] ?? '');
+        $appUrl = rtrim((string) (Env::get('APP_URL', 'http://localhost:8000') ?? 'http://localhost:8000'), '/');
         $studentEmail = $this->getUserEmailById((int) $complaint['student_id']);
 
         if ($toStatus === 'RESOLVED' && $studentEmail !== null) {
+            $email = NotificationService::buildComplaintEmail(
+                'Complaint Resolved',
+                'Your complaint has been marked as resolved.',
+                [
+                    'Token' => $token,
+                    'Title' => $title,
+                    'Department' => $department,
+                    'Status' => 'RESOLVED',
+                    'Resolution Remarks' => $remarks,
+                ],
+                "{$appUrl}/student/complaint-details.php?id={$complaintId}",
+                'View & Give Feedback'
+            );
             $this->notifier->send(
                 $complaintId,
                 $studentEmail,
                 'COMPLAINT_RESOLVED',
                 "Complaint Resolved: {$token}",
-                "Your complaint ({$token}) has been resolved. Remarks: {$remarks}"
+                $email['text'],
+                $email['html']
             );
             return;
         }
@@ -409,34 +532,73 @@ final class ComplaintService
         if ($toStatus === 'ESCALATED' && $toOwner !== null) {
             $mgmtEmail = $this->getUserEmailById($toOwner);
             if ($mgmtEmail !== null) {
+                $email = NotificationService::buildComplaintEmail(
+                    'Complaint Escalated to Management',
+                    'A department coordinator has escalated a complaint for management review.',
+                    [
+                        'Token' => $token,
+                        'Title' => $title,
+                        'Department' => $department,
+                        'Status' => 'ESCALATED',
+                        'Reason' => $remarks,
+                    ],
+                    "{$appUrl}/management/complaint-details.php?id={$complaintId}"
+                );
                 $this->notifier->send(
                     $complaintId,
                     $mgmtEmail,
                     'COMPLAINT_ESCALATED',
                     "Complaint Escalated: {$token}",
-                    "Complaint {$token} has been escalated to College Management. Reason: {$remarks}"
+                    $email['text'],
+                    $email['html']
                 );
             }
         } elseif ($toStatus === 'RETURNED' && $toOwner !== null) {
             $coordEmail = $this->getUserEmailById($toOwner);
             if ($coordEmail !== null) {
+                $email = NotificationService::buildComplaintEmail(
+                    'Complaint Returned by Management',
+                    'College Management has returned this complaint to your department.',
+                    [
+                        'Token' => $token,
+                        'Title' => $title,
+                        'Department' => $department,
+                        'Status' => 'RETURNED',
+                        'Reason' => $remarks,
+                    ],
+                    "{$appUrl}/coordinator/complaint-details.php?id={$complaintId}"
+                );
                 $this->notifier->send(
                     $complaintId,
                     $coordEmail,
                     'COMPLAINT_RETURNED',
                     "Complaint Returned: {$token}",
-                    "Complaint {$token} has been returned to you. Reason: {$remarks}"
+                    $email['text'],
+                    $email['html']
                 );
             }
         }
 
         if ($studentEmail !== null) {
+            $email = NotificationService::buildComplaintEmail(
+                'Complaint Status Updated',
+                'There is an update on your complaint.',
+                [
+                    'Token' => $token,
+                    'Title' => $title,
+                    'Department' => $department,
+                    'Status' => $toStatus,
+                    'Remarks' => $remarks,
+                ],
+                "{$appUrl}/student/complaint-details.php?id={$complaintId}"
+            );
             $this->notifier->send(
                 $complaintId,
                 $studentEmail,
                 'COMPLAINT_STATUS_UPDATED',
                 "Complaint Status Updated: {$token}",
-                "Your complaint ({$token}) status is now {$toStatus}."
+                $email['text'],
+                $email['html']
             );
         }
     }
@@ -456,7 +618,7 @@ final class ComplaintService
      */
     public function getAllComplaints(?string $statusFilter = null): array
     {
-        $sql = 'SELECT c.id, c.token, c.title, c.status, c.created_at, c.updated_at,
+        $sql = 'SELECT c.id, c.token, c.title, c.priority, c.status, c.created_at, c.updated_at,
                        d.name AS department_name, s.name AS student_name, s.roll_number AS student_roll_number,
                        u.name AS assigned_to_name
                 FROM complaints c
@@ -470,7 +632,7 @@ final class ComplaintService
             $params['status'] = $statusFilter;
         }
 
-        $sql .= ' ORDER BY c.created_at DESC, c.id DESC';
+        $sql .= " ORDER BY FIELD(c.priority, 'URGENT', 'HIGH', 'MEDIUM', 'LOW') ASC, c.created_at DESC, c.id DESC";
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
 
@@ -504,8 +666,12 @@ final class ComplaintService
     /**
      * College Management resolves a complaint with mandatory resolution remarks.
      */
-    public function resolveByManagement(int $complaintId, int $managementId, string $remarks): void
-    {
+    public function resolveByManagement(
+        int $complaintId,
+        int $managementId,
+        string $remarks,
+        ?string $resolutionImage = null
+    ): void {
         $remarks = trim($remarks);
         if ($remarks === '') {
             throw new RuntimeException('Resolution remarks are required.');
@@ -520,7 +686,7 @@ final class ComplaintService
             throw new RuntimeException('Complaint is already resolved.');
         }
 
-        $this->transitionComplaint($complaint, $managementId, 'RESOLVED', $managementId, $remarks, true);
+        $this->transitionComplaint($complaint, $managementId, 'RESOLVED', $managementId, $remarks, true, $resolutionImage);
     }
 
     /**
@@ -551,6 +717,61 @@ final class ComplaintService
             : null;
 
         $this->transitionComplaint($complaint, $managementId, 'RETURNED', $coordinatorId, $reason);
+    }
+
+    /**
+     * Allow coordinator or management to adjust complaint priority and log it in history.
+     */
+    public function updatePriority(int $complaintId, int $actorId, string $newPriority, string $remarks = ''): void
+    {
+        $newPriority = strtoupper(trim($newPriority));
+        if (!in_array($newPriority, self::PRIORITIES, true)) {
+            throw new RuntimeException('Invalid priority level.');
+        }
+
+        $complaint = $this->getComplaintById($complaintId);
+        if ($complaint === null) {
+            throw new RuntimeException('Complaint not found.');
+        }
+
+        $oldPriority = (string) ($complaint['priority'] ?? 'MEDIUM');
+        if ($oldPriority === $newPriority) {
+            return;
+        }
+
+        $ownTransaction = !$this->pdo->inTransaction();
+        if ($ownTransaction) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $stmt = $this->pdo->prepare('UPDATE complaints SET priority = :priority WHERE id = :id');
+            $stmt->execute(['priority' => $newPriority, 'id' => $complaintId]);
+
+            $note = "Priority changed from {$oldPriority} to {$newPriority}."
+                . (trim($remarks) !== '' ? ' ' . trim($remarks) : '');
+            $historyStmt = $this->pdo->prepare(
+                'INSERT INTO complaint_history (complaint_id, changed_by, from_status, to_status, from_owner, to_owner, remarks)
+                 VALUES (:complaint_id, :changed_by, :from_status, :to_status, :from_owner, :to_owner, :remarks)'
+            );
+            $historyStmt->execute([
+                'complaint_id' => $complaintId,
+                'changed_by' => $actorId,
+                'from_status' => $complaint['status'],
+                'to_status' => $complaint['status'],
+                'from_owner' => $complaint['assigned_to'] !== null ? (int) $complaint['assigned_to'] : null,
+                'to_owner' => $complaint['assigned_to'] !== null ? (int) $complaint['assigned_to'] : null,
+                'remarks' => $note,
+            ]);
+
+            if ($ownTransaction) {
+                $this->pdo->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($ownTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     private function generateUniqueToken(): string

@@ -272,6 +272,25 @@ final class AdminService
         ]);
     }
 
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    public function getRecentNotifications(int $limit = 100): array
+    {
+        $limit = max(1, min(500, $limit));
+        $stmt = $this->pdo->prepare(
+            "SELECT n.id, n.complaint_id, n.recipient_email, n.event_type, n.subject, n.status, n.error_message, n.created_at, n.sent_at,
+                    c.token AS complaint_token
+             FROM notifications n
+             INNER JOIN complaints c ON c.id = n.complaint_id
+             ORDER BY n.id DESC
+             LIMIT :limit"
+        );
+        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll();
+    }
+
     private function assertValidCoordinator(?int $coordinatorId): void
     {
         if ($coordinatorId === null) {

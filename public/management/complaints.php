@@ -12,7 +12,9 @@ use App\View\Layout;
 $user = AuthMiddleware::requireRole(['management']);
 
 $allowedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'ESCALATED', 'RETURNED', 'RESOLVED'];
+$allowedPriorities = ['URGENT', 'HIGH', 'MEDIUM', 'LOW'];
 $statusFilter = isset($_GET['status']) && in_array($_GET['status'], $allowedStatuses, true) ? $_GET['status'] : null;
+$priorityFilter = isset($_GET['priority']) && in_array($_GET['priority'], $allowedPriorities, true) ? $_GET['priority'] : '';
 $search = trim((string) ($_GET['q'] ?? ''));
 
 try {
@@ -23,7 +25,10 @@ try {
     Layout::renderErrorPage(500, 'Unable to Load Complaints', 'We could not load complaints right now. Please try again.', $user);
 }
 
-$filtered = array_values(array_filter($allComplaints, static function (array $c) use ($search): bool {
+$filtered = array_values(array_filter($allComplaints, static function (array $c) use ($priorityFilter, $search): bool {
+    if ($priorityFilter !== '' && ($c['priority'] ?? 'MEDIUM') !== $priorityFilter) {
+        return false;
+    }
     if ($search === '') {
         return true;
     }
@@ -60,9 +65,15 @@ $heading = $statusFilter !== null ? ucfirst(strtolower(str_replace('_', ' ', $st
                     <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
                 <?php endforeach; ?>
             </select>
+            <select name="priority" class="form-select form-select-sm" style="width: auto;">
+                <option value="">All Priorities</option>
+                <?php foreach ($allowedPriorities as $pr): ?>
+                    <option value="<?= $pr ?>" <?= $priorityFilter === $pr ? 'selected' : '' ?>><?= $pr ?></option>
+                <?php endforeach; ?>
+            </select>
             <input type="search" name="q" value="<?= Layout::e($search) ?>" class="form-control form-control-sm" placeholder="Search token, title, student..." style="width: 220px;">
             <button type="submit" class="btn btn-sm btn-outline-primary">Filter</button>
-            <?php if ($statusFilter !== null || $search !== ''): ?>
+            <?php if ($statusFilter !== null || $priorityFilter !== '' || $search !== ''): ?>
                 <a href="/management/complaints.php" class="btn btn-sm btn-outline-secondary">Reset</a>
             <?php endif; ?>
         </form>
@@ -80,6 +91,7 @@ $heading = $statusFilter !== null ? ucfirst(strtolower(str_replace('_', ' ', $st
                         <th>Student</th>
                         <th>Department</th>
                         <th>Assigned To</th>
+                        <th>Priority</th>
                         <th>Status</th>
                         <th></th>
                     </tr>
@@ -92,6 +104,7 @@ $heading = $statusFilter !== null ? ucfirst(strtolower(str_replace('_', ' ', $st
                             <td><?= Layout::e($c['student_name']) ?><?= !empty($c['student_roll_number']) ? ' (' . Layout::e($c['student_roll_number']) . ')' : '' ?></td>
                             <td><?= Layout::e($c['department_name']) ?></td>
                             <td><?= Layout::e($c['assigned_to_name'] ?? 'Unassigned') ?></td>
+                            <td><?= Layout::priorityBadge((string) ($c['priority'] ?? 'MEDIUM')) ?></td>
                             <td><?= Layout::statusBadge($c['status']) ?></td>
                             <td class="text-end">
                                 <a href="/management/complaint-details.php?id=<?= (int) $c['id'] ?>" class="btn btn-sm btn-outline-primary">Review</a>
@@ -101,7 +114,7 @@ $heading = $statusFilter !== null ? ucfirst(strtolower(str_replace('_', ' ', $st
                 </tbody>
             </table>
         </div>
-        <?php Layout::renderPagination($page, $totalPages, ['status' => $statusFilter, 'q' => $search]); ?>
+        <?php Layout::renderPagination($page, $totalPages, ['status' => $statusFilter, 'priority' => $priorityFilter, 'q' => $search]); ?>
     <?php endif; ?>
 </div>
 <?php Layout::renderScripts(); ?>

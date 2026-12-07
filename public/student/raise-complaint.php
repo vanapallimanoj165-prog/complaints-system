@@ -8,6 +8,7 @@ use App\Auth\AuthMiddleware;
 use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
+use App\Uploads\ImageUploadService;
 use App\View\Layout;
 
 $user = AuthMiddleware::requireRole(['student']);
@@ -24,19 +25,28 @@ $error = null;
 $departmentId = '';
 $title = '';
 $description = '';
+$impactScope = 'INDIVIDUAL';
+$urgency = 'NORMAL';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $departmentId = (string) ($_POST['department_id'] ?? '');
     $title = (string) ($_POST['title'] ?? '');
     $description = (string) ($_POST['description'] ?? '');
+    $impactScope = (string) ($_POST['impact_scope'] ?? 'INDIVIDUAL');
+    $urgency = (string) ($_POST['urgency'] ?? 'NORMAL');
 
     try {
         SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
+        $uploader = new ImageUploadService();
+        $complaintImage = $uploader->upload($_FILES['complaint_image'] ?? null, 'complaint');
         $complaint = $service->submitComplaint(
             (int) $user['id'],
             (int) $departmentId,
             $title,
-            $description
+            $description,
+            $impactScope,
+            $urgency,
+            $complaintImage
         );
         SessionManager::setFlash('complaint_created', 'Complaint submitted! Your tracking token is ' . $complaint['token'] . '.');
         header('Location: /student/complaint-details.php?id=' . (int) $complaint['id']);
@@ -74,7 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             No active departments are available to receive complaints right now. Please contact IT Admin.
                         </div>
                     <?php else: ?>
-                        <form method="POST" action="/student/raise-complaint.php">
+                        <form method="POST" action="/student/raise-complaint.php" enctype="multipart/form-data">
                             <?= SessionManager::csrfField() ?>
                             <div class="mb-3">
                                 <label for="department_id" class="form-label">Department</label>
@@ -97,6 +107,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                        value="<?= Layout::e($title) ?>"
                                        required>
                             </div>
+                            <div class="row g-3 mb-3">
+                                <div class="col-md-6">
+                                    <label for="impact_scope" class="form-label">Who is affected?</label>
+                                    <select class="form-select" id="impact_scope" name="impact_scope">
+                                        <option value="INDIVIDUAL" <?= $impactScope === 'INDIVIDUAL' ? 'selected' : '' ?>>Just me / my room</option>
+                                        <option value="FLOOR_OR_CLASS" <?= $impactScope === 'FLOOR_OR_CLASS' ? 'selected' : '' ?>>Whole floor or classroom</option>
+                                        <option value="WHOLE_BLOCK" <?= $impactScope === 'WHOLE_BLOCK' ? 'selected' : '' ?>>Whole hostel block / campus</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="urgency" class="form-label">How urgent is it?</label>
+                                    <select class="form-select" id="urgency" name="urgency">
+                                        <option value="NORMAL" <?= $urgency === 'NORMAL' ? 'selected' : '' ?>>Normal</option>
+                                        <option value="SOON" <?= $urgency === 'SOON' ? 'selected' : '' ?>>Needs quick attention</option>
+                                        <option value="EMERGENCY" <?= $urgency === 'EMERGENCY' ? 'selected' : '' ?>>Emergency / Safety risk</option>
+                                    </select>
+                                </div>
+                            </div>
                             <div class="mb-3">
                                 <label for="description" class="form-label">Description</label>
                                 <textarea class="form-control"
@@ -104,6 +132,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                           name="description"
                                           rows="5"
                                           required><?= Layout::e($description) ?></textarea>
+                            </div>
+                            <div class="mb-3">
+                                <label for="complaint_image" class="form-label">Photo (optional, JPG/PNG/WEBP, max 5 MB)</label>
+                                <input type="file"
+                                       class="form-control"
+                                       id="complaint_image"
+                                       name="complaint_image"
+                                       accept="image/jpeg,image/png,image/webp">
                             </div>
                             <div class="d-flex gap-2">
                                 <button type="submit" class="btn btn-primary">Submit Complaint</button>

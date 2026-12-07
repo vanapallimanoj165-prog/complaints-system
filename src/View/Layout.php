@@ -29,6 +29,18 @@ final class Layout
         return '<span class="badge ' . $class . '">' . self::e($label) . '</span>';
     }
 
+    public static function priorityBadge(string $priority): string
+    {
+        $map = [
+            'URGENT' => ['bg-danger', 'Urgent'],
+            'HIGH' => ['bg-warning text-dark', 'High'],
+            'MEDIUM' => ['bg-primary', 'Medium'],
+            'LOW' => ['bg-secondary', 'Low'],
+        ];
+        [$class, $label] = $map[$priority] ?? ['bg-secondary', $priority];
+        return '<span class="badge ' . $class . '">' . self::e($label) . '</span>';
+    }
+
     /**
      * @param array<string, mixed> $user
      */
@@ -62,6 +74,7 @@ final class Layout
                 ['key' => 'dashboard', 'href' => '/admin/dashboard.php', 'label' => 'Dashboard'],
                 ['key' => 'departments', 'href' => '/admin/departments.php', 'label' => 'Departments'],
                 ['key' => 'users', 'href' => '/admin/users.php', 'label' => 'Users'],
+                ['key' => 'notifications', 'href' => '/admin/notifications.php', 'label' => 'Notifications'],
             ],
             default => [],
         };

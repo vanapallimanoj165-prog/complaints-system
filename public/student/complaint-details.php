@@ -80,7 +80,10 @@ $createdFlash = SessionManager::getFlash('complaint_created');
         <div class="card-body">
             <div class="d-flex justify-content-between align-items-start mb-2">
                 <h1 class="h4 mb-0"><?= Layout::e($complaint['title']) ?></h1>
-                <?= Layout::statusBadge($complaint['status']) ?>
+                <div class="d-flex gap-2">
+                    <?= Layout::priorityBadge((string) ($complaint['priority'] ?? 'MEDIUM')) ?>
+                    <?= Layout::statusBadge($complaint['status']) ?>
+                </div>
             </div>
             <p class="text-muted small mb-3">
                 Token: <code><?= Layout::e($complaint['token']) ?></code> |
@@ -88,6 +91,26 @@ $createdFlash = SessionManager::getFlash('complaint_created');
                 Assigned to: <strong><?= Layout::e($complaint['assigned_to_name'] ?? 'Unassigned') ?></strong>
             </p>
             <p class="mb-0"><?= nl2br(Layout::e($complaint['description'])) ?></p>
+            <?php if (!empty($complaint['complaint_image']) || !empty($complaint['resolution_image'])): ?>
+                <div class="row g-3 mt-3">
+                    <?php if (!empty($complaint['complaint_image'])): ?>
+                        <div class="col-md-6">
+                            <div class="small text-muted mb-1 fw-semibold">Complaint Photo (Before)</div>
+                            <a href="<?= Layout::e($complaint['complaint_image']) ?>" target="_blank" rel="noopener">
+                                <img src="<?= Layout::e($complaint['complaint_image']) ?>" alt="Complaint photo" class="img-fluid rounded border" style="max-height: 280px;">
+                            </a>
+                        </div>
+                    <?php endif; ?>
+                    <?php if (!empty($complaint['resolution_image'])): ?>
+                        <div class="col-md-6">
+                            <div class="small text-muted mb-1 fw-semibold">Resolution Proof (After)</div>
+                            <a href="<?= Layout::e($complaint['resolution_image']) ?>" target="_blank" rel="noopener">
+                                <img src="<?= Layout::e($complaint['resolution_image']) ?>" alt="Resolution proof" class="img-fluid rounded border" style="max-height: 280px;">
+                            </a>
+                        </div>
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
         </div>
     </div>
 

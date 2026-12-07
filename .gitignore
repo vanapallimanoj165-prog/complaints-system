@@ -5,3 +5,5 @@
 composer.phar
 *.log
 /dev-accounts.json
+/public/uploads/complaints/*
+!/public/uploads/complaints/.gitkeep
