@@ -7,10 +7,41 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 use App\Auth\AuthMiddleware;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
+use App\View\Layout;
 
 $user = AuthMiddleware::requireRole(['coordinator']);
-$service = new ComplaintService(Database::getConnection());
-$complaints = $service->getCoordinatorComplaints((int) $user['id']);
+
+$allowedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'ESCALATED', 'RETURNED', 'RESOLVED'];
+$statusFilter = isset($_GET['status']) && in_array($_GET['status'], $allowedStatuses, true) ? $_GET['status'] : '';
+$search = trim((string) ($_GET['q'] ?? ''));
+
+try {
+    $service = new ComplaintService(Database::getConnection());
+    $allComplaints = $service->getCoordinatorComplaints((int) $user['id']);
+} catch (Throwable $e) {
+    error_log('Coordinator complaints error: ' . $e->getMessage());
+    Layout::renderErrorPage(500, 'Unable to Load Complaints', 'We could not load department complaints right now. Please try again.', $user);
+}
+
+$filtered = array_values(array_filter($allComplaints, static function (array $c) use ($statusFilter, $search): bool {
+    if ($statusFilter !== '' && $c['status'] !== $statusFilter) {
+        return false;
+    }
+    if ($search !== '') {
+        $needle = mb_strtolower($search);
+        $haystack = mb_strtolower($c['token'] . ' ' . $c['title'] . ' ' . $c['student_name'] . ' ' . ($c['student_roll_number'] ?? '') . ' ' . $c['department_name']);
+        if (!str_contains($haystack, $needle)) {
+            return false;
+        }
+    }
+    return true;
+}));
+
+$perPage = 15;
+$totalItems = count($filtered);
+$totalPages = max(1, (int) ceil($totalItems / $perPage));
+$page = max(1, min($totalPages, (int) ($_GET['page'] ?? 1)));
+$complaints = array_slice($filtered, ($page - 1) * $perPage, $perPage);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -21,19 +52,29 @@ $complaints = $service->getCoordinatorComplaints((int) $user['id']);
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
 <body class="bg-light">
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-    <div class="container">
-        <a class="navbar-brand" href="/coordinator/dashboard.php">Coordinator Portal</a>
-        <div class="d-flex align-items-center text-white gap-3">
-            <a href="/coordinator/dashboard.php" class="btn btn-outline-light btn-sm">Dashboard</a>
-            <a href="/logout.php" class="btn btn-outline-light btn-sm">Logout</a>
-        </div>
-    </div>
-</nav>
+<?php Layout::renderNav($user, 'complaints'); ?>
 <div class="container py-4">
-    <h1 class="h4 mb-3">Department Complaints</h1>
-    <?php if (empty($complaints)): ?>
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h1 class="h4 mb-0">Department Complaints</h1>
+        <form method="GET" action="/coordinator/complaints.php" class="d-flex flex-wrap gap-2">
+            <select name="status" class="form-select form-select-sm" style="width: auto;">
+                <option value="">All Statuses</option>
+                <?php foreach ($allowedStatuses as $st): ?>
+                    <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
+                <?php endforeach; ?>
+            </select>
+            <input type="search" name="q" value="<?= Layout::e($search) ?>" class="form-control form-control-sm" placeholder="Search token, title, student..." style="width: 220px;">
+            <button type="submit" class="btn btn-sm btn-outline-primary">Filter</button>
+            <?php if ($statusFilter !== '' || $search !== ''): ?>
+                <a href="/coordinator/complaints.php" class="btn btn-sm btn-outline-secondary">Reset</a>
+            <?php endif; ?>
+        </form>
+    </div>
+
+    <?php if (empty($allComplaints)): ?>
         <div class="alert alert-info">No complaints assigned to your department yet.</div>
+    <?php elseif (empty($complaints)): ?>
+        <div class="alert alert-info">No complaints match your current filter. <a href="/coordinator/complaints.php" class="alert-link">Clear filters</a>.</div>
     <?php else: ?>
         <div class="table-responsive bg-white shadow-sm rounded">
             <table class="table table-hover mb-0">
@@ -51,13 +92,13 @@ $complaints = $service->getCoordinatorComplaints((int) $user['id']);
                 <tbody>
                     <?php foreach ($complaints as $c): ?>
                         <tr>
-                            <td><code><?= htmlspecialchars($c['token']) ?></code></td>
-                            <td><?= htmlspecialchars($c['title']) ?></td>
-                            <td><?= htmlspecialchars($c['student_name']) ?> (<?= htmlspecialchars((string) $c['student_roll_number']) ?>)</td>
-                            <td><?= htmlspecialchars($c['department_name']) ?></td>
-                            <td><span class="badge bg-secondary"><?= htmlspecialchars($c['status']) ?></span></td>
-                            <td class="small text-muted"><?= htmlspecialchars($c['created_at']) ?></td>
-                            <td>
+                            <td><code><?= Layout::e($c['token']) ?></code></td>
+                            <td><?= Layout::e($c['title']) ?></td>
+                            <td><?= Layout::e($c['student_name']) ?><?= !empty($c['student_roll_number']) ? ' (' . Layout::e($c['student_roll_number']) . ')' : '' ?></td>
+                            <td><?= Layout::e($c['department_name']) ?></td>
+                            <td><?= Layout::statusBadge($c['status']) ?></td>
+                            <td class="small text-muted"><?= Layout::e($c['created_at']) ?></td>
+                            <td class="text-end">
                                 <a href="/coordinator/complaint-details.php?id=<?= (int) $c['id'] ?>" class="btn btn-sm btn-outline-primary">Review</a>
                             </td>
                         </tr>
@@ -65,7 +106,9 @@ $complaints = $service->getCoordinatorComplaints((int) $user['id']);
                 </tbody>
             </table>
         </div>
+        <?php Layout::renderPagination($page, $totalPages, ['status' => $statusFilter, 'q' => $search]); ?>
     <?php endif; ?>
 </div>
+<?php Layout::renderScripts(); ?>
 </body>
 </html>

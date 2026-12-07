@@ -21,6 +21,11 @@ class GoogleTokenVerifier
             throw new RuntimeException('Missing Google ID token.');
         }
 
+        $clientId = trim((string) Env::get('GOOGLE_CLIENT_ID', ''));
+        if ($clientId === '' || $clientId === 'your-google-client-id.apps.googleusercontent.com') {
+            throw new RuntimeException('Google Sign-In is not configured. Please contact IT Admin.');
+        }
+
         $url = 'https://oauth2.googleapis.com/tokeninfo?id_token=' . urlencode($idToken);
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -29,10 +34,12 @@ class GoogleTokenVerifier
         ]);
 
         $response = curl_exec($ch);
+        $curlError = curl_error($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
 
         if ($response === false || $httpCode !== 200) {
+            error_log(sprintf('Google token verification failed (HTTP %d): %s', (int) $httpCode, $curlError ?: 'non-200 response'));
             throw new RuntimeException('Failed to verify Google ID token.');
         }
 
@@ -41,9 +48,18 @@ class GoogleTokenVerifier
             throw new RuntimeException('Invalid Google token response.');
         }
 
-        $clientId = Env::get('GOOGLE_CLIENT_ID', '');
-        if ($clientId !== '' && ($payload['aud'] ?? '') !== $clientId) {
+        if (($payload['aud'] ?? '') !== $clientId) {
             throw new RuntimeException('Google token audience mismatch.');
+        }
+
+        $issuer = (string) ($payload['iss'] ?? '');
+        if (!in_array($issuer, ['accounts.google.com', 'https://accounts.google.com'], true)) {
+            throw new RuntimeException('Google token issuer mismatch.');
+        }
+
+        $exp = (int) ($payload['exp'] ?? 0);
+        if ($exp <= time()) {
+            throw new RuntimeException('Google ID token has expired. Please sign in again.');
         }
 
         $emailVerified = ($payload['email_verified'] ?? false) === true || ($payload['email_verified'] ?? '') === 'true';

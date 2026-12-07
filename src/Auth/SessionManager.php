@@ -54,6 +54,18 @@ final class SessionManager
     {
         self::start();
         session_regenerate_id(true);
+        self::refreshUser($user);
+        $_SESSION['last_activity'] = time();
+    }
+
+    /**
+     * Update cached user claims in the active session without regenerating ID.
+     *
+     * @param array<string, mixed> $user
+     */
+    public static function refreshUser(array $user): void
+    {
+        self::start();
         $_SESSION['user'] = [
             'id' => (int) $user['id'],
             'email' => (string) $user['email'],
@@ -69,7 +81,34 @@ final class SessionManager
     public static function user(): ?array
     {
         self::start();
-        return $_SESSION['user'] ?? null;
+        if (!isset($_SESSION['user'])) {
+            return null;
+        }
+
+        $timeout = (int) Env::get('SESSION_LIFETIME_SECONDS', '1800');
+        $lastActivity = (int) ($_SESSION['last_activity'] ?? 0);
+        if ($timeout > 0 && $lastActivity > 0 && (time() - $lastActivity) > $timeout) {
+            self::logout();
+            self::setFlash('login_error', 'Your session expired due to inactivity. Please sign in again.');
+            return null;
+        }
+
+        $_SESSION['last_activity'] = time();
+        return $_SESSION['user'];
+    }
+
+    public static function setFlash(string $key, string $message): void
+    {
+        self::start();
+        $_SESSION['_flash'][$key] = $message;
+    }
+
+    public static function getFlash(string $key): ?string
+    {
+        self::start();
+        $message = $_SESSION['_flash'][$key] ?? null;
+        unset($_SESSION['_flash'][$key]);
+        return is_string($message) ? $message : null;
     }
 
     public static function logout(): void
@@ -81,11 +120,14 @@ final class SessionManager
             setcookie(
                 session_name(),
                 '',
-                time() - 42000,
-                $params['path'],
-                $params['domain'],
-                $params['secure'],
-                $params['httponly']
+                [
+                    'expires' => time() - 42000,
+                    'path' => $params['path'] ?: '/',
+                    'domain' => $params['domain'] ?: '',
+                    'secure' => (bool) $params['secure'],
+                    'httponly' => (bool) $params['httponly'],
+                    'samesite' => 'Lax',
+                ]
             );
         }
         session_destroy();

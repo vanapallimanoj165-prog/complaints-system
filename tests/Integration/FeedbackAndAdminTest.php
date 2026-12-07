@@ -169,4 +169,42 @@ final class FeedbackAndAdminTest extends TestCase
         $this->expectExceptionMessage('A department with this name already exists.');
         $this->adminService->createDepartment('Water');
     }
+
+    public function testAdminCannotDeactivateSelfAndCannotRenameDepartmentToDuplicate(): void
+    {
+        $adminId = $this->adminService->createUser('admin.self@rguktsklm.ac.in', 'Self Admin', 'admin', null, 'Secret@123');
+        $deptId = $this->adminService->createDepartment('Unique Dept Test');
+
+        try {
+            $this->adminService->setUserActive($adminId, false, $adminId);
+            $this->fail('Expected RuntimeException for self-deactivation.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('You cannot deactivate your own account.', $e->getMessage());
+        }
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('A department with this name already exists.');
+        $this->adminService->updateDepartment($deptId, 'Water', null, true);
+    }
+
+    public function testPasswordAuthServiceAuthenticatesActiveStaffAndRejectsInactiveOrWrongPassword(): void
+    {
+        $staffId = $this->adminService->createUser('staff.prod@rguktsklm.ac.in', 'Prod Staff', 'management', null, 'ProdPass@123');
+        $auth = new \App\Auth\PasswordAuthService($this->pdo);
+
+        $logged = $auth->authenticate('staff.prod@rguktsklm.ac.in', 'ProdPass@123');
+        $this->assertSame('management', $logged['role']);
+
+        try {
+            $auth->authenticate('staff.prod@rguktsklm.ac.in', 'WrongPass');
+            $this->fail('Expected RuntimeException for wrong password.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Invalid email or password.', $e->getMessage());
+        }
+
+        $this->adminService->setUserActive($staffId, false);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Your account is inactive. Please contact IT Admin.');
+        $auth->authenticate('staff.prod@rguktsklm.ac.in', 'ProdPass@123');
+    }
 }

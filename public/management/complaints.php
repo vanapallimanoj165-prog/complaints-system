@@ -7,39 +7,65 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 use App\Auth\AuthMiddleware;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
+use App\View\Layout;
 
 $user = AuthMiddleware::requireRole(['management']);
-$statusFilter = isset($_GET['status']) ? (string) $_GET['status'] : null;
 
-$service = new ComplaintService(Database::getConnection());
-$complaints = $service->getAllComplaints($statusFilter);
+$allowedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'ESCALATED', 'RETURNED', 'RESOLVED'];
+$statusFilter = isset($_GET['status']) && in_array($_GET['status'], $allowedStatuses, true) ? $_GET['status'] : null;
+$search = trim((string) ($_GET['q'] ?? ''));
+
+try {
+    $service = new ComplaintService(Database::getConnection());
+    $allComplaints = $service->getAllComplaints($statusFilter);
+} catch (Throwable $e) {
+    error_log('Management complaints error: ' . $e->getMessage());
+    Layout::renderErrorPage(500, 'Unable to Load Complaints', 'We could not load complaints right now. Please try again.', $user);
+}
+
+$filtered = array_values(array_filter($allComplaints, static function (array $c) use ($search): bool {
+    if ($search === '') {
+        return true;
+    }
+    $needle = mb_strtolower($search);
+    $haystack = mb_strtolower($c['token'] . ' ' . $c['title'] . ' ' . $c['student_name'] . ' ' . ($c['student_roll_number'] ?? '') . ' ' . $c['department_name'] . ' ' . ($c['assigned_to_name'] ?? ''));
+    return str_contains($haystack, $needle);
+}));
+
+$perPage = 15;
+$totalItems = count($filtered);
+$totalPages = max(1, (int) ceil($totalItems / $perPage));
+$page = max(1, min($totalPages, (int) ($_GET['page'] ?? 1)));
+$complaints = array_slice($filtered, ($page - 1) * $perPage, $perPage);
+
+$heading = $statusFilter !== null ? ucfirst(strtolower(str_replace('_', ' ', $statusFilter))) . ' Complaints' : 'All Complaints';
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>All Complaints - College Management</title>
+    <title><?= Layout::e($heading) ?> - College Management</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
 <body class="bg-light">
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-    <div class="container">
-        <a class="navbar-brand" href="/management/dashboard.php">College Management</a>
-        <div class="d-flex align-items-center text-white gap-3">
-            <a href="/management/dashboard.php" class="btn btn-outline-light btn-sm">Dashboard</a>
-            <a href="/logout.php" class="btn btn-outline-light btn-sm">Logout</a>
-        </div>
-    </div>
-</nav>
+<?php Layout::renderNav($user, 'complaints'); ?>
 <div class="container py-4">
-    <div class="d-flex justify-content-between align-items-center mb-3">
-        <h1 class="h4 mb-0"><?= $statusFilter === 'ESCALATED' ? 'Escalated Complaints' : 'All Complaints' ?></h1>
-        <div class="btn-group btn-group-sm">
-            <a href="/management/complaints.php" class="btn btn-outline-secondary <?= $statusFilter === null ? 'active' : '' ?>">All</a>
-            <a href="/management/complaints.php?status=ESCALATED" class="btn btn-outline-danger <?= $statusFilter === 'ESCALATED' ? 'active' : '' ?>">Escalated</a>
-            <a href="/management/complaints.php?status=RESOLVED" class="btn btn-outline-success <?= $statusFilter === 'RESOLVED' ? 'active' : '' ?>">Resolved</a>
-        </div>
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h1 class="h4 mb-0"><?= Layout::e($heading) ?></h1>
+        <form method="GET" action="/management/complaints.php" class="d-flex flex-wrap gap-2">
+            <select name="status" class="form-select form-select-sm" style="width: auto;">
+                <option value="">All Statuses</option>
+                <?php foreach ($allowedStatuses as $st): ?>
+                    <option value="<?= $st ?>" <?= $statusFilter === $st ? 'selected' : '' ?>><?= $st ?></option>
+                <?php endforeach; ?>
+            </select>
+            <input type="search" name="q" value="<?= Layout::e($search) ?>" class="form-control form-control-sm" placeholder="Search token, title, student..." style="width: 220px;">
+            <button type="submit" class="btn btn-sm btn-outline-primary">Filter</button>
+            <?php if ($statusFilter !== null || $search !== ''): ?>
+                <a href="/management/complaints.php" class="btn btn-sm btn-outline-secondary">Reset</a>
+            <?php endif; ?>
+        </form>
     </div>
 
     <?php if (empty($complaints)): ?>
@@ -61,13 +87,13 @@ $complaints = $service->getAllComplaints($statusFilter);
                 <tbody>
                     <?php foreach ($complaints as $c): ?>
                         <tr>
-                            <td><code><?= htmlspecialchars($c['token']) ?></code></td>
-                            <td><?= htmlspecialchars($c['title']) ?></td>
-                            <td><?= htmlspecialchars($c['student_name']) ?> (<?= htmlspecialchars((string) $c['student_roll_number']) ?>)</td>
-                            <td><?= htmlspecialchars($c['department_name']) ?></td>
-                            <td><?= htmlspecialchars($c['assigned_to_name'] ?? 'Unassigned') ?></td>
-                            <td><span class="badge bg-secondary"><?= htmlspecialchars($c['status']) ?></span></td>
-                            <td>
+                            <td><code><?= Layout::e($c['token']) ?></code></td>
+                            <td><?= Layout::e($c['title']) ?></td>
+                            <td><?= Layout::e($c['student_name']) ?><?= !empty($c['student_roll_number']) ? ' (' . Layout::e($c['student_roll_number']) . ')' : '' ?></td>
+                            <td><?= Layout::e($c['department_name']) ?></td>
+                            <td><?= Layout::e($c['assigned_to_name'] ?? 'Unassigned') ?></td>
+                            <td><?= Layout::statusBadge($c['status']) ?></td>
+                            <td class="text-end">
                                 <a href="/management/complaint-details.php?id=<?= (int) $c['id'] ?>" class="btn btn-sm btn-outline-primary">Review</a>
                             </td>
                         </tr>
@@ -75,7 +101,9 @@ $complaints = $service->getAllComplaints($statusFilter);
                 </tbody>
             </table>
         </div>
+        <?php Layout::renderPagination($page, $totalPages, ['status' => $statusFilter, 'q' => $search]); ?>
     <?php endif; ?>
 </div>
+<?php Layout::renderScripts(); ?>
 </body>
 </html>

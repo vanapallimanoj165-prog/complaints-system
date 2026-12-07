@@ -8,10 +8,10 @@ use App\Auth\AuthService;
 use App\Auth\DevAuthService;
 use App\Auth\SessionManager;
 use App\Config\Database;
-use Throwable;
+use App\View\Layout;
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    header('Location: /login.php');
+    header('Location: /staff-login.php');
     exit;
 }
 
@@ -19,6 +19,8 @@ $email = (string) ($_POST['email'] ?? '');
 $password = (string) ($_POST['password'] ?? '');
 
 try {
+    SessionManager::verifyCsrfOrFail($_POST['_csrf'] ?? null);
+
     $devAuth = new DevAuthService(Database::getConnection());
     $user = $devAuth->authenticate($email, $password);
 
@@ -26,6 +28,7 @@ try {
     header('Location: ' . AuthService::dashboardPathForRole($user['role']));
     exit;
 } catch (Throwable $e) {
-    header('Location: /login.php?error=' . urlencode($e->getMessage()));
+    SessionManager::setFlash('staff_login_error', Layout::safeErrorMessage($e, 'Sign in failed. Please try again.'));
+    header('Location: /staff-login.php');
     exit;
 }

@@ -50,8 +50,12 @@ final class AdminService
             throw new RuntimeException('Only @' . $allowedDomain . ' accounts are allowed.');
         }
 
-        if ($name === '') {
-            throw new RuntimeException('Name is required.');
+        if (mb_strlen($email) > 255) {
+            throw new RuntimeException('Email must be 255 characters or fewer.');
+        }
+
+        if ($name === '' || mb_strlen($name) > 255) {
+            throw new RuntimeException('Name is required and must be 255 characters or fewer.');
         }
 
         if (!in_array($role, ['student', 'coordinator', 'management', 'admin'], true)) {
@@ -129,13 +133,28 @@ final class AdminService
         return password_hash($password, PASSWORD_DEFAULT);
     }
 
-    public function setUserActive(int $userId, bool $isActive): void
+    public function setUserActive(int $userId, bool $isActive, ?int $actorUserId = null): void
     {
+        if (!$isActive && $actorUserId !== null && $userId === $actorUserId) {
+            throw new RuntimeException('You cannot deactivate your own account.');
+        }
+
+        $check = $this->pdo->prepare('SELECT id FROM users WHERE id = :id LIMIT 1');
+        $check->execute(['id' => $userId]);
+        if (!$check->fetch()) {
+            throw new RuntimeException('User not found.');
+        }
+
         $stmt = $this->pdo->prepare('UPDATE users SET is_active = :active WHERE id = :id');
         $stmt->execute([
             'active' => $isActive ? 1 : 0,
             'id' => $userId,
         ]);
+
+        if (!$isActive) {
+            $clearDept = $this->pdo->prepare('UPDATE departments SET coordinator_id = NULL WHERE coordinator_id = :id');
+            $clearDept->execute(['id' => $userId]);
+        }
     }
 
     /**
@@ -154,8 +173,8 @@ final class AdminService
     public function createDepartment(string $name, ?int $coordinatorId = null): int
     {
         $name = trim($name);
-        if ($name === '') {
-            throw new RuntimeException('Department name is required.');
+        if ($name === '' || mb_strlen($name) > 100) {
+            throw new RuntimeException('Department name is required and must be 100 characters or fewer.');
         }
 
         $dupStmt = $this->pdo->prepare('SELECT id FROM departments WHERE name = :name LIMIT 1');
@@ -224,8 +243,20 @@ final class AdminService
     public function updateDepartment(int $departmentId, string $name, ?int $coordinatorId, bool $isActive): void
     {
         $name = trim($name);
-        if ($name === '') {
-            throw new RuntimeException('Department name is required.');
+        if ($name === '' || mb_strlen($name) > 100) {
+            throw new RuntimeException('Department name is required and must be 100 characters or fewer.');
+        }
+
+        $existsStmt = $this->pdo->prepare('SELECT id FROM departments WHERE id = :id LIMIT 1');
+        $existsStmt->execute(['id' => $departmentId]);
+        if (!$existsStmt->fetch()) {
+            throw new RuntimeException('Department not found.');
+        }
+
+        $dupStmt = $this->pdo->prepare('SELECT id FROM departments WHERE name = :name AND id != :id LIMIT 1');
+        $dupStmt->execute(['name' => $name, 'id' => $departmentId]);
+        if ($dupStmt->fetch()) {
+            throw new RuntimeException('A department with this name already exists.');
         }
 
         $this->assertValidCoordinator($coordinatorId);

@@ -40,16 +40,23 @@ final class FeedbackService
             throw new RuntimeException('Feedback has already been submitted for this complaint.');
         }
 
-        $insert = $this->pdo->prepare(
-            'INSERT INTO feedback (complaint_id, student_id, rating, comment)
-             VALUES (:complaint_id, :student_id, :rating, :comment)'
-        );
-        $insert->execute([
-            'complaint_id' => $complaintId,
-            'student_id' => $studentId,
-            'rating' => $rating,
-            'comment' => trim($comment) !== '' ? trim($comment) : null,
-        ]);
+        try {
+            $insert = $this->pdo->prepare(
+                'INSERT INTO feedback (complaint_id, student_id, rating, comment)
+                 VALUES (:complaint_id, :student_id, :rating, :comment)'
+            );
+            $insert->execute([
+                'complaint_id' => $complaintId,
+                'student_id' => $studentId,
+                'rating' => $rating,
+                'comment' => trim($comment) !== '' ? trim($comment) : null,
+            ]);
+        } catch (\PDOException $e) {
+            if ((string) $e->getCode() === '23000') {
+                throw new RuntimeException('Feedback has already been submitted for this complaint.');
+            }
+            throw $e;
+        }
     }
 
     /**

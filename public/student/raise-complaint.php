@@ -8,11 +8,17 @@ use App\Auth\AuthMiddleware;
 use App\Auth\SessionManager;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
-use Throwable;
+use App\View\Layout;
 
 $user = AuthMiddleware::requireRole(['student']);
-$service = new ComplaintService(Database::getConnection());
-$departments = $service->getActiveDepartments();
+
+try {
+    $service = new ComplaintService(Database::getConnection());
+    $departments = $service->getActiveDepartments();
+} catch (Throwable $e) {
+    error_log('Student raise-complaint load error: ' . $e->getMessage());
+    Layout::renderErrorPage(500, 'Unable to Load Form', 'We could not load the complaint form right now. Please try again.', $user);
+}
 
 $error = null;
 $departmentId = '';
@@ -32,10 +38,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $title,
             $description
         );
-        header('Location: /student/complaint-details.php?id=' . (int) $complaint['id'] . '&created=1');
+        SessionManager::setFlash('complaint_created', 'Complaint submitted! Your tracking token is ' . $complaint['token'] . '.');
+        header('Location: /student/complaint-details.php?id=' . (int) $complaint['id']);
         exit;
     } catch (Throwable $e) {
-        $error = $e->getMessage();
+        $error = Layout::safeErrorMessage($e, 'Unable to submit your complaint. Please check your inputs and try again.');
     }
 }
 ?>
@@ -48,15 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
 <body class="bg-light">
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-    <div class="container">
-        <a class="navbar-brand" href="/student/dashboard.php">Student Portal</a>
-        <div class="d-flex align-items-center text-white gap-3">
-            <a href="/student/my-complaints.php" class="btn btn-outline-light btn-sm">My Complaints</a>
-            <a href="/logout.php" class="btn btn-outline-light btn-sm">Logout</a>
-        </div>
-    </div>
-</nav>
+<?php Layout::renderNav($user, 'raise'); ?>
 <div class="container py-4">
     <div class="row justify-content-center">
         <div class="col-md-8">
@@ -66,50 +65,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                     <?php if ($error): ?>
                         <div class="alert alert-danger" role="alert">
-                            <?= htmlspecialchars($error) ?>
+                            <?= Layout::e($error) ?>
                         </div>
                     <?php endif; ?>
 
-                    <form method="POST" action="/student/raise-complaint.php">
-                        <?= SessionManager::csrfField() ?>
-                        <div class="mb-3">
-                            <label for="department_id" class="form-label">Department</label>
-                            <select class="form-select" id="department_id" name="department_id" required>
-                                <option value="">Select a department...</option>
-                                <?php foreach ($departments as $dept): ?>
-                                    <option value="<?= (int) $dept['id'] ?>" <?= (string) $dept['id'] === $departmentId ? 'selected' : '' ?>>
-                                        <?= htmlspecialchars($dept['name']) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
+                    <?php if (empty($departments)): ?>
+                        <div class="alert alert-warning mb-0">
+                            No active departments are available to receive complaints right now. Please contact IT Admin.
                         </div>
-                        <div class="mb-3">
-                            <label for="title" class="form-label">Title</label>
-                            <input type="text"
-                                   class="form-control"
-                                   id="title"
-                                   name="title"
-                                   maxlength="255"
-                                   value="<?= htmlspecialchars($title) ?>"
-                                   required>
-                        </div>
-                        <div class="mb-3">
-                            <label for="description" class="form-label">Description</label>
-                            <textarea class="form-control"
-                                      id="description"
-                                      name="description"
-                                      rows="5"
-                                      required><?= htmlspecialchars($description) ?></textarea>
-                        </div>
-                        <div class="d-flex gap-2">
-                            <button type="submit" class="btn btn-primary">Submit Complaint</button>
-                            <a href="/student/dashboard.php" class="btn btn-outline-secondary">Cancel</a>
-                        </div>
-                    </form>
+                    <?php else: ?>
+                        <form method="POST" action="/student/raise-complaint.php">
+                            <?= SessionManager::csrfField() ?>
+                            <div class="mb-3">
+                                <label for="department_id" class="form-label">Department</label>
+                                <select class="form-select" id="department_id" name="department_id" required>
+                                    <option value="">Select a department...</option>
+                                    <?php foreach ($departments as $dept): ?>
+                                        <option value="<?= (int) $dept['id'] ?>" <?= (string) $dept['id'] === $departmentId ? 'selected' : '' ?>>
+                                            <?= Layout::e($dept['name']) ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="mb-3">
+                                <label for="title" class="form-label">Title</label>
+                                <input type="text"
+                                       class="form-control"
+                                       id="title"
+                                       name="title"
+                                       maxlength="255"
+                                       value="<?= Layout::e($title) ?>"
+                                       required>
+                            </div>
+                            <div class="mb-3">
+                                <label for="description" class="form-label">Description</label>
+                                <textarea class="form-control"
+                                          id="description"
+                                          name="description"
+                                          rows="5"
+                                          required><?= Layout::e($description) ?></textarea>
+                            </div>
+                            <div class="d-flex gap-2">
+                                <button type="submit" class="btn btn-primary">Submit Complaint</button>
+                                <a href="/student/dashboard.php" class="btn btn-outline-secondary">Cancel</a>
+                            </div>
+                        </form>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
     </div>
 </div>
+<?php Layout::renderScripts(); ?>
 </body>
 </html>

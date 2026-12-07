@@ -7,15 +7,23 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 use App\Auth\AuthMiddleware;
 use App\Complaints\ComplaintService;
 use App\Config\Database;
+use App\View\Layout;
 
 $user = AuthMiddleware::requireRole(['coordinator']);
-$service = new ComplaintService(Database::getConnection());
-$complaints = $service->getCoordinatorComplaints((int) $user['id']);
+
+try {
+    $service = new ComplaintService(Database::getConnection());
+    $complaints = $service->getCoordinatorComplaints((int) $user['id']);
+} catch (Throwable $e) {
+    error_log('Coordinator dashboard error: ' . $e->getMessage());
+    Layout::renderErrorPage(500, 'Unable to Load Dashboard', 'We could not load your dashboard right now. Please try again.', $user);
+}
 
 $total = count($complaints);
 $pending = count(array_filter($complaints, static fn (array $c): bool => in_array($c['status'], ['SUBMITTED', 'IN_PROGRESS', 'RETURNED'], true)));
 $resolved = count(array_filter($complaints, static fn (array $c): bool => $c['status'] === 'RESOLVED'));
 $escalated = count(array_filter($complaints, static fn (array $c): bool => $c['status'] === 'ESCALATED'));
+$recent = array_slice($complaints, 0, 5);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -26,18 +34,9 @@ $escalated = count(array_filter($complaints, static fn (array $c): bool => $c['s
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
 <body class="bg-light">
-<nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-    <div class="container">
-        <a class="navbar-brand" href="/coordinator/dashboard.php">Coordinator Portal</a>
-        <div class="d-flex align-items-center text-white gap-3">
-            <a href="/coordinator/complaints.php" class="btn btn-primary btn-sm">Department Complaints</a>
-            <span class="small"><?= htmlspecialchars($user['name']) ?></span>
-            <a href="/logout.php" class="btn btn-outline-light btn-sm">Logout</a>
-        </div>
-    </div>
-</nav>
+<?php Layout::renderNav($user, 'dashboard'); ?>
 <div class="container py-4">
-    <h1 class="h4 mb-4">Welcome, <?= htmlspecialchars($user['name']) ?></h1>
+    <h1 class="h4 mb-4">Welcome, <?= Layout::e($user['name']) ?></h1>
     <div class="row g-3 mb-4">
         <div class="col-md-3">
             <div class="card shadow-sm"><div class="card-body">
@@ -64,7 +63,44 @@ $escalated = count(array_filter($complaints, static fn (array $c): bool => $c['s
             </div></div>
         </div>
     </div>
-    <a href="/coordinator/complaints.php" class="btn btn-primary">View Department Complaints</a>
+    <div class="mb-4">
+        <a href="/coordinator/complaints.php" class="btn btn-primary">View Department Complaints</a>
+    </div>
+
+    <?php if (!empty($recent)): ?>
+        <div class="card shadow-sm">
+            <div class="card-header bg-white fw-semibold">Recent Assigned Complaints</div>
+            <div class="table-responsive">
+                <table class="table table-hover mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Token</th>
+                            <th>Title</th>
+                            <th>Student</th>
+                            <th>Status</th>
+                            <th>Submitted</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($recent as $c): ?>
+                            <tr>
+                                <td><code><?= Layout::e($c['token']) ?></code></td>
+                                <td><?= Layout::e($c['title']) ?></td>
+                                <td><?= Layout::e($c['student_name']) ?><?= !empty($c['student_roll_number']) ? ' (' . Layout::e($c['student_roll_number']) . ')' : '' ?></td>
+                                <td><?= Layout::statusBadge($c['status']) ?></td>
+                                <td class="small text-muted"><?= Layout::e($c['created_at']) ?></td>
+                                <td class="text-end">
+                                    <a href="/coordinator/complaint-details.php?id=<?= (int) $c['id'] ?>" class="btn btn-sm btn-outline-primary">Review</a>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    <?php endif; ?>
 </div>
+<?php Layout::renderScripts(); ?>
 </body>
 </html>

@@ -53,6 +53,7 @@ class NotificationService
             );
             $update->execute(['id' => $notificationId]);
         } catch (Throwable $e) {
+            error_log(sprintf('Notification #%d failed for %s: %s', $notificationId, $recipientEmail, $e->getMessage()));
             $update = $this->pdo->prepare(
                 "UPDATE notifications SET status = 'FAILED', error_message = :error WHERE id = :id"
             );
@@ -67,6 +68,8 @@ class NotificationService
     {
         $mail = new PHPMailer(true);
         $mail->isSMTP();
+        $mail->Timeout = 5;
+        $mail->Timelimit = 5;
         $mail->Host = Env::get('MAIL_HOST', '127.0.0.1') ?? '127.0.0.1';
         $mail->Port = (int) (Env::get('MAIL_PORT', '587') ?? '587');
 

@@ -8,7 +8,7 @@ use App\Auth\AuthService;
 use App\Auth\GoogleTokenVerifier;
 use App\Auth\SessionManager;
 use App\Config\Database;
-use Throwable;
+use App\View\Layout;
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: /login.php');
@@ -18,6 +18,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $credential = (string) ($_POST['credential'] ?? '');
 
 try {
+    SessionManager::verifyCsrfOrFail($_POST['_csrf'] ?? null);
+
     $verifier = new GoogleTokenVerifier();
     $claims = $verifier->verify($credential);
 
@@ -28,6 +30,7 @@ try {
     header('Location: ' . AuthService::dashboardPathForRole($user['role']));
     exit;
 } catch (Throwable $e) {
-    header('Location: /login.php?error=' . urlencode($e->getMessage()));
+    SessionManager::setFlash('login_error', Layout::safeErrorMessage($e, 'Google sign-in failed. Please try again.'));
+    header('Location: /login.php');
     exit;
 }

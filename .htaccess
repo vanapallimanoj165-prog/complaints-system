@@ -1,7 +1,7 @@
 Options -Indexes
 
 # Protect sensitive root files and directories if deployed inside public_html
-<FilesMatch "^(\.env|\.env\.example|\.gitignore|composer\.(json|lock)|phpunit\.xml|dev-accounts\.json)$">
+<FilesMatch "(^\.|composer\.(json|lock)|phpunit\.xml|dev-accounts\.json|\.(md|sql|log)$)">
     Require all denied
 </FilesMatch>
 

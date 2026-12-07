@@ -49,7 +49,12 @@ final class ComplaintService
             throw new RuntimeException('Description is required.');
         }
 
-        $deptStmt = $this->pdo->prepare('SELECT id, coordinator_id, is_active FROM departments WHERE id = :id LIMIT 1');
+        $deptStmt = $this->pdo->prepare(
+            'SELECT d.id, d.is_active, u.id AS active_coordinator_id
+             FROM departments d
+             LEFT JOIN users u ON u.id = d.coordinator_id AND u.is_active = 1
+             WHERE d.id = :id LIMIT 1'
+        );
         $deptStmt->execute(['id' => $departmentId]);
         $department = $deptStmt->fetch();
 
@@ -57,7 +62,7 @@ final class ComplaintService
             throw new RuntimeException('Selected department is invalid or inactive.');
         }
 
-        $assignedTo = $department['coordinator_id'] !== null ? (int) $department['coordinator_id'] : null;
+        $assignedTo = $department['active_coordinator_id'] !== null ? (int) $department['active_coordinator_id'] : null;
         $token = $this->generateUniqueToken();
 
         $ownTransaction = !$this->pdo->inTransaction();
@@ -337,6 +342,13 @@ final class ComplaintService
         }
 
         try {
+            $lockStmt = $this->pdo->prepare('SELECT status, assigned_to FROM complaints WHERE id = :id FOR UPDATE');
+            $lockStmt->execute(['id' => (int) $complaint['id']]);
+            $locked = $lockStmt->fetch();
+            if (!$locked || $locked['status'] !== $complaint['status']) {
+                throw new RuntimeException('This complaint was updated by another user. Please refresh and try again.');
+            }
+
             $sql = 'UPDATE complaints SET status = :status, assigned_to = :assigned_to'
                 . ($markResolved ? ', resolved_at = CURRENT_TIMESTAMP' : '')
                 . ' WHERE id = :id';
