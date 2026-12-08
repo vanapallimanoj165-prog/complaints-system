@@ -4,6 +4,7 @@ INSERT IGNORE INTO departments (name) VALUES
     ('Plumbing'),
     ('Water'),
     ('Electrical'),
+    ('Housekeeping'),
     ('Student Welfare'),
     ('Academics'),
     ('College Administration');

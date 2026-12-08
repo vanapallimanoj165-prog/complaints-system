@@ -335,4 +335,50 @@ final class ComplaintServiceTest extends TestCase
         $this->assertSame('/uploads/complaints/before.png', $resolved['complaint_image']);
         $this->assertSame('/uploads/complaints/after.png', $resolved['resolution_image']);
     }
+
+    public function testLocationFormattingAndPersistenceForHostelAndAcademic(): void
+    {
+        $hostelLoc = ComplaintService::formatLocation('HOSTEL', [
+            'campus' => 'Girls Campus 1',
+            'hostel_name' => 'Hostel G1',
+            'floor_number' => '2nd Floor',
+            'room_number' => '204',
+        ]);
+        $this->assertSame('Hostel — Girls Campus 1, Hostel G1, 2nd Floor, Room 204', $hostelLoc);
+
+        $academicLoc = ComplaintService::formatLocation('ACADEMIC', [
+            'academic_block' => 'CSE Block AB-2',
+            'floor_number' => 'Floor 1',
+            'classroom' => 'CSE Lab 2',
+        ]);
+        $this->assertSame('Academic — CSE Block AB-2, Floor 1, CSE Lab 2', $academicLoc);
+
+        $this->pdo->exec(
+            "INSERT INTO users (email, name, role, roll_number, is_active) VALUES ('s220787@rguktsklm.ac.in', 'Student 787', 'student', 'S220787', 1)"
+        );
+        $studentId = (int) $this->pdo->lastInsertId();
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Electrical'")->fetchColumn();
+
+        $complaint = $this->service->submitComplaint(
+            $studentId,
+            $deptId,
+            'Projector fault',
+            'Not turning on.',
+            'FLOOR_OR_CLASS',
+            'SOON',
+            null,
+            'ACADEMIC',
+            [
+                'academic_block' => 'Academic Block 3',
+                'floor_number' => '3rd Floor',
+                'classroom' => 'CR-301',
+            ]
+        );
+        $this->assertSame('ACADEMIC', $complaint['location_type']);
+        $this->assertSame('Academic — Academic Block 3, 3rd Floor, CR-301', $complaint['location_summary']);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Please select a valid hostel campus.');
+        ComplaintService::formatLocation('HOSTEL', ['campus' => 'Invalid Campus']);
+    }
 }

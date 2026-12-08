@@ -43,15 +43,17 @@ final class FeedbackAndAdminTest extends TestCase
     public function testAdminCreatesUsersAndAssignsDepartmentCoordinator(): void
     {
         $coordId = $this->adminService->createUser('coord.new@rguktsklm.ac.in', 'New Coord', 'coordinator');
-        $deptId = $this->adminService->createDepartment('Hostel', $coordId);
+        $hkDeptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Housekeeping'")->fetchColumn();
+        $this->adminService->updateDepartment($hkDeptId, 'Housekeeping', $coordId, true);
 
         $depts = $this->adminService->getAllDepartments();
-        $found = array_values(array_filter($depts, static fn (array $d): bool => (int) $d['id'] === $deptId));
+        $found = array_values(array_filter($depts, static fn (array $d): bool => (int) $d['id'] === $hkDeptId));
         $this->assertCount(1, $found);
         $this->assertSame($coordId, (int) $found[0]['coordinator_id']);
 
-        $this->adminService->updateDepartment($deptId, 'Hostel Maintenance', $coordId, false);
-        $updated = array_values(array_filter($this->adminService->getAllDepartments(), static fn (array $d): bool => (int) $d['id'] === $deptId));
+        $hostelId = $this->adminService->createDepartment('Hostel', null);
+        $this->adminService->updateDepartment($hostelId, 'Hostel Maintenance', null, false);
+        $updated = array_values(array_filter($this->adminService->getAllDepartments(), static fn (array $d): bool => (int) $d['id'] === $hostelId));
         $this->assertSame('Hostel Maintenance', $updated[0]['name']);
         $this->assertSame(0, (int) $updated[0]['is_active']);
     }
@@ -60,12 +62,13 @@ final class FeedbackAndAdminTest extends TestCase
     {
         $studentId = $this->adminService->createUser('s220444@rguktsklm.ac.in', 'Student 444', 'student', 'S220444');
         $coordId = $this->adminService->createUser('coord.fb@rguktsklm.ac.in', 'Coord FB', 'coordinator');
-        $deptId = $this->adminService->createDepartment('Transport', $coordId);
+        $deptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Plumbing'")->fetchColumn();
+        $this->adminService->updateDepartment($deptId, 'Plumbing', $coordId, true);
 
-        $complaint = $this->complaintService->submitComplaint($studentId, $deptId, 'Bus delay', 'Morning bus delayed.');
+        $complaint = $this->complaintService->submitComplaint($studentId, $deptId, 'Pipe leak', 'Washroom pipe leaking.');
         $complaintId = (int) $complaint['id'];
 
-        $this->complaintService->resolveByCoordinator($complaintId, $coordId, 'Schedule adjusted.');
+        $this->complaintService->resolveByCoordinator($complaintId, $coordId, 'Pipe repaired.');
         $this->feedbackService->submitFeedback($complaintId, $studentId, 5, 'Quick resolution!');
 
         $fb = $this->feedbackService->getFeedbackByComplaintId($complaintId);
@@ -87,22 +90,33 @@ final class FeedbackAndAdminTest extends TestCase
         $updatedHash = (string) $this->pdo->query("SELECT password_hash FROM users WHERE id = {$adminId}")->fetchColumn();
         $this->assertTrue(password_verify('Updated@456', $updatedHash));
 
+        $this->pdo->exec("DELETE FROM departments WHERE name = 'Housekeeping'");
+
         $deptId = $this->adminService->createDepartmentWithCoordinator(
-            'Sanitation',
-            'coord.sanitation@rguktsklm.ac.in',
-            'Sanitation Coord',
-            'Sanit@123'
+            'Housekeeping',
+            'coord.housekeeping@rguktsklm.ac.in',
+            'Housekeeping Coord',
+            'House@123'
         );
 
         $depts = $this->adminService->getAllDepartments();
         $found = array_values(array_filter($depts, static fn (array $d): bool => (int) $d['id'] === $deptId));
         $this->assertCount(1, $found);
-        $this->assertSame('Sanitation', $found[0]['name']);
-        $this->assertSame('Sanitation Coord', $found[0]['coordinator_name']);
+        $this->assertSame('Housekeeping', $found[0]['name']);
+        $this->assertSame('Housekeeping Coord', $found[0]['coordinator_name']);
 
         $coordId = (int) $found[0]['coordinator_id'];
         $coordHash = (string) $this->pdo->query("SELECT password_hash FROM users WHERE id = {$coordId}")->fetchColumn();
-        $this->assertTrue(password_verify('Sanit@123', $coordHash));
+        $this->assertTrue(password_verify('House@123', $coordHash));
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Coordinators can only be appointed for Electrical, Plumbing, or Housekeeping departments.');
+        $this->adminService->createDepartmentWithCoordinator(
+            'Sanitation',
+            'coord.sanitation@rguktsklm.ac.in',
+            'Sanitation Coord',
+            'Sanit@123'
+        );
     }
 
     public function testFeedbackValidationRules(): void
@@ -159,7 +173,22 @@ final class FeedbackAndAdminTest extends TestCase
         }
 
         try {
-            $this->adminService->createDepartment('Invalid Coord Dept', $studentId);
+            $this->adminService->createDepartment('Electrical', $studentId);
+            $this->fail('Expected RuntimeException for duplicate department.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('A department with this name already exists.', $e->getMessage());
+        }
+
+        try {
+            $this->adminService->createDepartment('Transport', $studentId);
+            $this->fail('Expected RuntimeException when assigning coordinator to disallowed department.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Coordinators can only be appointed for Electrical, Plumbing, or Housekeeping departments.', $e->getMessage());
+        }
+
+        $elecDeptId = (int) $this->pdo->query("SELECT id FROM departments WHERE name = 'Electrical'")->fetchColumn();
+        try {
+            $this->adminService->updateDepartment($elecDeptId, 'Electrical', $studentId, true);
             $this->fail('Expected RuntimeException when assigning student as coordinator.');
         } catch (RuntimeException $e) {
             $this->assertSame('Selected coordinator is invalid or inactive.', $e->getMessage());

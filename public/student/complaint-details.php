@@ -89,6 +89,9 @@ $createdFlash = SessionManager::getFlash('complaint_created');
                 Token: <code><?= Layout::e($complaint['token']) ?></code> |
                 Department: <strong><?= Layout::e($complaint['department_name']) ?></strong> |
                 Assigned to: <strong><?= Layout::e($complaint['assigned_to_name'] ?? 'Unassigned') ?></strong>
+                <?php if (!empty($complaint['location_summary'])): ?>
+                    <br>Location: <strong><?= Layout::e($complaint['location_summary']) ?></strong>
+                <?php endif; ?>
             </p>
             <p class="mb-0"><?= nl2br(Layout::e($complaint['description'])) ?></p>
             <?php if (!empty($complaint['complaint_image']) || !empty($complaint['resolution_image'])): ?>

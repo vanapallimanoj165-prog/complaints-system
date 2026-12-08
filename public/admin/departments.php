@@ -99,7 +99,8 @@ $departments = array_slice($filtered, ($page - 1) * $perPage, $perPage);
 <body class="bg-light">
 <?php Layout::renderNav($user, 'departments'); ?>
 <div class="container py-4">
-    <h1 class="h4 mb-3">Manage Departments</h1>
+    <h1 class="h4 mb-2">Manage Departments</h1>
+    <p class="text-muted small mb-3">Coordinators can only be appointed for: <strong><?= Layout::e(implode(', ', AdminService::COORDINATOR_ALLOWED_DEPARTMENTS)) ?></strong>.</p>
     <?php if ($error): ?><div class="alert alert-danger"><?= Layout::e($error) ?></div><?php endif; ?>
     <?php if ($success): ?><div class="alert alert-success"><?= Layout::e($success) ?></div><?php endif; ?>
 
@@ -196,14 +197,19 @@ $departments = array_slice($filtered, ($page - 1) * $perPage, $perPage);
                                 <input type="text" form="<?= $formId ?>" name="name" maxlength="100" class="form-control form-control-sm" value="<?= Layout::e($d['name']) ?>" required>
                             </td>
                             <td>
-                                <select form="<?= $formId ?>" name="coordinator_id" class="form-select form-select-sm">
-                                    <option value="">Unassigned</option>
-                                    <?php foreach ($coordinators as $coord): ?>
-                                        <option value="<?= (int) $coord['id'] ?>" <?= (int) ($d['coordinator_id'] ?? 0) === (int) $coord['id'] ? 'selected' : '' ?>>
-                                            <?= Layout::e($coord['name']) ?>
-                                        </option>
-                                    <?php endforeach; ?>
-                                </select>
+                                <?php if (AdminService::isCoordinatorAllowedDepartment($d['name'])): ?>
+                                    <select form="<?= $formId ?>" name="coordinator_id" class="form-select form-select-sm">
+                                        <option value="">Unassigned</option>
+                                        <?php foreach ($coordinators as $coord): ?>
+                                            <option value="<?= (int) $coord['id'] ?>" <?= (int) ($d['coordinator_id'] ?? 0) === (int) $coord['id'] ? 'selected' : '' ?>>
+                                                <?= Layout::e($coord['name']) ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                <?php else: ?>
+                                    <input type="hidden" form="<?= $formId ?>" name="coordinator_id" value="">
+                                    <span class="text-muted small">Not applicable</span>
+                                <?php endif; ?>
                             </td>
                             <td>
                                 <input type="checkbox" form="<?= $formId ?>" name="is_active" class="form-check-input" <?= (int) $d['is_active'] === 1 ? 'checked' : '' ?>>

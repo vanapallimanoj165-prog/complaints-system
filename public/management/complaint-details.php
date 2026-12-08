@@ -101,6 +101,9 @@ $feedback = $feedbackService->getFeedbackByComplaintId($complaintId);
                 Student: <strong><?= Layout::e($complaint['student_name']) ?></strong><?= !empty($complaint['student_roll_number']) ? ' (' . Layout::e($complaint['student_roll_number']) . ')' : '' ?> |
                 Department: <strong><?= Layout::e($complaint['department_name']) ?></strong> |
                 Assigned to: <strong><?= Layout::e($complaint['assigned_to_name'] ?? 'Unassigned') ?></strong>
+                <?php if (!empty($complaint['location_summary'])): ?>
+                    <br>Location: <strong><?= Layout::e($complaint['location_summary']) ?></strong>
+                <?php endif; ?>
             </p>
             <p class="mb-0"><?= nl2br(Layout::e($complaint['description'])) ?></p>
             <?php if (!empty($complaint['complaint_image']) || !empty($complaint['resolution_image'])): ?>

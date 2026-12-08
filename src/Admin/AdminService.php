@@ -11,8 +11,21 @@ use RuntimeException;
 
 final class AdminService
 {
+    public const COORDINATOR_ALLOWED_DEPARTMENTS = ['Electrical', 'Plumbing', 'Housekeeping'];
+
     public function __construct(private readonly PDO $pdo)
     {
+    }
+
+    public static function isCoordinatorAllowedDepartment(string $departmentName): bool
+    {
+        $normalized = strtolower(trim($departmentName));
+        foreach (self::COORDINATOR_ALLOWED_DEPARTMENTS as $allowed) {
+            if ($normalized === strtolower($allowed)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -183,7 +196,7 @@ final class AdminService
             throw new RuntimeException('A department with this name already exists.');
         }
 
-        $this->assertValidCoordinator($coordinatorId);
+        $this->assertValidCoordinator($coordinatorId, $name);
 
         $stmt = $this->pdo->prepare('INSERT INTO departments (name, coordinator_id, is_active) VALUES (:name, :coordinator_id, 1)');
         $stmt->execute([
@@ -259,7 +272,7 @@ final class AdminService
             throw new RuntimeException('A department with this name already exists.');
         }
 
-        $this->assertValidCoordinator($coordinatorId);
+        $this->assertValidCoordinator($coordinatorId, $name);
 
         $stmt = $this->pdo->prepare(
             'UPDATE departments SET name = :name, coordinator_id = :coordinator_id, is_active = :is_active WHERE id = :id'
@@ -291,10 +304,14 @@ final class AdminService
         return $stmt->fetchAll();
     }
 
-    private function assertValidCoordinator(?int $coordinatorId): void
+    private function assertValidCoordinator(?int $coordinatorId, string $departmentName): void
     {
         if ($coordinatorId === null) {
             return;
+        }
+
+        if (!self::isCoordinatorAllowedDepartment($departmentName)) {
+            throw new RuntimeException('Coordinators can only be appointed for Electrical, Plumbing, or Housekeeping departments.');
         }
 
         $stmt = $this->pdo->prepare("SELECT id FROM users WHERE id = :id AND role = 'coordinator' AND is_active = 1 LIMIT 1");

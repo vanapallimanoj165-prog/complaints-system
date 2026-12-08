@@ -27,6 +27,13 @@ $title = '';
 $description = '';
 $impactScope = 'INDIVIDUAL';
 $urgency = 'NORMAL';
+$locationType = 'HOSTEL';
+$campus = '';
+$hostelName = '';
+$academicBlock = '';
+$floorNumber = '';
+$roomNumber = '';
+$classroom = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $departmentId = (string) ($_POST['department_id'] ?? '');
@@ -34,6 +41,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $description = (string) ($_POST['description'] ?? '');
     $impactScope = (string) ($_POST['impact_scope'] ?? 'INDIVIDUAL');
     $urgency = (string) ($_POST['urgency'] ?? 'NORMAL');
+    $locationType = (string) ($_POST['location_type'] ?? 'HOSTEL');
+    $campus = (string) ($_POST['campus'] ?? '');
+    $hostelName = (string) ($_POST['hostel_name'] ?? '');
+    $academicBlock = (string) ($_POST['academic_block'] ?? '');
+    $floorNumber = (string) ($_POST['floor_number'] ?? '');
+    $roomNumber = (string) ($_POST['room_number'] ?? '');
+    $classroom = (string) ($_POST['classroom'] ?? '');
 
     try {
         SessionManager::verifyCsrfOrFail(isset($_POST['_csrf']) ? (string) $_POST['_csrf'] : null);
@@ -46,7 +60,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $description,
             $impactScope,
             $urgency,
-            $complaintImage
+            $complaintImage,
+            $locationType,
+            [
+                'campus' => $campus,
+                'hostel_name' => $hostelName,
+                'academic_block' => $academicBlock,
+                'floor_number' => $floorNumber,
+                'room_number' => $roomNumber,
+                'classroom' => $classroom,
+            ]
         );
         SessionManager::setFlash('complaint_created', 'Complaint submitted! Your tracking token is ' . $complaint['token'] . '.');
         header('Location: /student/complaint-details.php?id=' . (int) $complaint['id']);
@@ -125,6 +148,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                     </select>
                                 </div>
                             </div>
+                            <div class="mb-3 p-3 bg-light border rounded">
+                                <label class="form-label fw-semibold">Location</label>
+                                <div class="mb-3">
+                                    <select class="form-select" id="location_type" name="location_type" required>
+                                        <option value="HOSTEL" <?= $locationType === 'HOSTEL' ? 'selected' : '' ?>>Hostel Block</option>
+                                        <option value="ACADEMIC" <?= $locationType === 'ACADEMIC' ? 'selected' : '' ?>>Academic Block</option>
+                                    </select>
+                                </div>
+
+                                <div id="hostelFields" class="row g-2">
+                                    <div class="col-md-6">
+                                        <label for="campus" class="form-label small mb-1">Campus</label>
+                                        <select class="form-select form-select-sm" id="campus" name="campus">
+                                            <option value="">Select campus...</option>
+                                            <?php foreach (ComplaintService::HOSTEL_CAMPUSES as $cName): ?>
+                                                <option value="<?= Layout::e($cName) ?>" <?= $campus === $cName ? 'selected' : '' ?>><?= Layout::e($cName) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="hostel_name" class="form-label small mb-1">Hostel Name</label>
+                                        <input type="text" class="form-control form-control-sm" id="hostel_name" name="hostel_name" placeholder="e.g., Hostel B2" value="<?= Layout::e($hostelName) ?>">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="hostel_floor" class="form-label small mb-1">Floor Number</label>
+                                        <input type="text" class="form-control form-control-sm" id="hostel_floor" name="floor_number" placeholder="e.g., Ground Floor / 2nd Floor" value="<?= Layout::e($floorNumber) ?>">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label for="room_number" class="form-label small mb-1">Room Number (optional)</label>
+                                        <input type="text" class="form-control form-control-sm" id="room_number" name="room_number" placeholder="e.g., 204" value="<?= Layout::e($roomNumber) ?>">
+                                    </div>
+                                </div>
+
+                                <div id="academicFields" class="row g-2 d-none">
+                                    <div class="col-md-4">
+                                        <label for="academic_block" class="form-label small mb-1">Academic Block Name</label>
+                                        <input type="text" class="form-control form-control-sm" id="academic_block" name="academic_block" placeholder="e.g., Academic Block 1 / AB-2" value="<?= Layout::e($academicBlock) ?>">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="academic_floor" class="form-label small mb-1">Floor Number</label>
+                                        <input type="text" class="form-control form-control-sm" id="academic_floor" name="floor_number" placeholder="e.g., 1st Floor / Floor 2" value="<?= Layout::e($floorNumber) ?>">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="classroom" class="form-label small mb-1">Classroom Name / No.</label>
+                                        <input type="text" class="form-control form-control-sm" id="classroom" name="classroom" placeholder="e.g., CR-105 / Lab 2" value="<?= Layout::e($classroom) ?>">
+                                    </div>
+                                </div>
+                            </div>
+
                             <div class="mb-3">
                                 <label for="description" class="form-label">Description</label>
                                 <textarea class="form-control"
@@ -153,5 +225,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </div>
 </div>
 <?php Layout::renderScripts(); ?>
+<script>
+(function () {
+    const typeSelect = document.getElementById('location_type');
+    const hostelBox = document.getElementById('hostelFields');
+    const academicBox = document.getElementById('academicFields');
+    if (!typeSelect || !hostelBox || !academicBox) return;
+
+    function syncLocationFields() {
+        const isHostel = typeSelect.value === 'HOSTEL';
+        hostelBox.classList.toggle('d-none', !isHostel);
+        academicBox.classList.toggle('d-none', isHostel);
+
+        hostelBox.querySelectorAll('input, select').forEach(el => {
+            el.disabled = !isHostel;
+        });
+        academicBox.querySelectorAll('input, select').forEach(el => {
+            el.disabled = isHostel;
+        });
+
+        document.getElementById('campus').required = isHostel;
+        document.getElementById('hostel_name').required = isHostel;
+        document.getElementById('hostel_floor').required = isHostel;
+
+        document.getElementById('academic_block').required = !isHostel;
+        document.getElementById('academic_floor').required = !isHostel;
+        document.getElementById('classroom').required = !isHostel;
+    }
+
+    typeSelect.addEventListener('change', syncLocationFields);
+    syncLocationFields();
+})();
+</script>
 </body>
 </html>

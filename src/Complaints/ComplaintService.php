@@ -16,6 +16,18 @@ final class ComplaintService
     public const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
     public const IMPACT_SCOPES = ['INDIVIDUAL', 'FLOOR_OR_CLASS', 'WHOLE_BLOCK'];
     public const URGENCIES = ['NORMAL', 'SOON', 'EMERGENCY'];
+    public const HOSTEL_CAMPUSES = ['Boys Campus', 'Girls Campus 1', 'Girls Campus 2'];
+    public const ACADEMIC_BLOCKS = [
+        'Academic Block 1',
+        'Academic Block 2',
+        'Academic Block 3',
+        'Academic Block 4',
+        'Academic Block 5',
+        'Academic Block 6',
+        'Academic Block 7',
+        'Academic Block 8',
+    ];
+    public const FLOORS = ['Ground Floor', '1st Floor', '2nd Floor', '3rd Floor', '4th Floor'];
 
     public function __construct(
         private readonly PDO $pdo,
@@ -79,9 +91,64 @@ final class ComplaintService
     }
 
     /**
+     * Validate and format location details into a human-readable summary.
+     *
+     * @param array<string, mixed> $data
+     */
+    public static function formatLocation(?string $locationType, array $data): ?string
+    {
+        if ($locationType === null || trim($locationType) === '') {
+            return null;
+        }
+
+        $type = strtoupper(trim($locationType));
+        if ($type === 'HOSTEL') {
+            $campus = trim((string) ($data['campus'] ?? ''));
+            if (!in_array($campus, self::HOSTEL_CAMPUSES, true)) {
+                throw new RuntimeException('Please select a valid hostel campus.');
+            }
+            $hostelName = trim((string) ($data['hostel_name'] ?? ''));
+            if ($hostelName === '') {
+                throw new RuntimeException('Hostel name is required.');
+            }
+            $floor = trim((string) ($data['floor_number'] ?? ''));
+            if ($floor === '') {
+                throw new RuntimeException('Floor number is required.');
+            }
+            $room = trim((string) ($data['room_number'] ?? ''));
+
+            $parts = ["Hostel — {$campus}", $hostelName, $floor];
+            if ($room !== '') {
+                $parts[] = 'Room ' . preg_replace('/^room\s+/i', '', $room);
+            }
+            return mb_substr(implode(', ', $parts), 0, 255);
+        }
+
+        if ($type === 'ACADEMIC') {
+            $block = trim((string) ($data['academic_block'] ?? ''));
+            if ($block === '') {
+                throw new RuntimeException('Academic block name is required.');
+            }
+            $floor = trim((string) ($data['floor_number'] ?? ''));
+            if ($floor === '') {
+                throw new RuntimeException('Floor number is required.');
+            }
+            $classroom = trim((string) ($data['classroom'] ?? ''));
+            if ($classroom === '') {
+                throw new RuntimeException('Classroom name or number is required.');
+            }
+
+            return mb_substr("Academic — {$block}, {$floor}, {$classroom}", 0, 255);
+        }
+
+        throw new RuntimeException('Invalid location type.');
+    }
+
+    /**
      * Submit a new complaint for a student, auto-assign to the department's primary coordinator,
      * and record the initial SUBMITTED history entry.
      *
+     * @param array<string, mixed> $locationData
      * @return array<string, mixed>
      */
     public function submitComplaint(
@@ -91,7 +158,9 @@ final class ComplaintService
         string $description,
         string $impactScope = 'INDIVIDUAL',
         string $urgency = 'NORMAL',
-        ?string $complaintImage = null
+        ?string $complaintImage = null,
+        ?string $locationType = null,
+        array $locationData = []
     ): array {
         $title = trim($title);
         $description = trim($description);
@@ -112,6 +181,8 @@ final class ComplaintService
         }
 
         $priority = self::calculatePriority($title, $description, $impactScope, $urgency);
+        $normalizedLocationType = ($locationType !== null && trim($locationType) !== '') ? strtoupper(trim($locationType)) : null;
+        $locationSummary = self::formatLocation($normalizedLocationType, $locationData);
 
         $deptStmt = $this->pdo->prepare(
             'SELECT d.id, d.is_active, u.id AS active_coordinator_id
@@ -135,8 +206,8 @@ final class ComplaintService
         }
         try {
             $insertStmt = $this->pdo->prepare(
-                'INSERT INTO complaints (token, student_id, department_id, assigned_to, title, description, priority, impact_scope, urgency, complaint_image, status)
-                 VALUES (:token, :student_id, :department_id, :assigned_to, :title, :description, :priority, :impact_scope, :urgency, :complaint_image, :status)'
+                'INSERT INTO complaints (token, student_id, department_id, assigned_to, title, description, priority, impact_scope, urgency, location_type, location_summary, complaint_image, status)
+                 VALUES (:token, :student_id, :department_id, :assigned_to, :title, :description, :priority, :impact_scope, :urgency, :location_type, :location_summary, :complaint_image, :status)'
             );
             $insertStmt->execute([
                 'token' => $token,
@@ -148,6 +219,8 @@ final class ComplaintService
                 'priority' => $priority,
                 'impact_scope' => $impactScope,
                 'urgency' => $urgency,
+                'location_type' => $normalizedLocationType,
+                'location_summary' => $locationSummary,
                 'complaint_image' => $complaintImage,
                 'status' => 'SUBMITTED',
             ]);
@@ -180,6 +253,7 @@ final class ComplaintService
             ?? throw new RuntimeException('Failed to load created complaint.');
 
         $appUrl = rtrim((string) (Env::get('APP_URL', 'http://localhost:8000') ?? 'http://localhost:8000'), '/');
+        $locationText = (string) ($created['location_summary'] ?? '');
 
         $studentEmail = $this->getUserEmailById($studentId);
         if ($studentEmail !== null) {
@@ -190,6 +264,7 @@ final class ComplaintService
                     'Token' => (string) $created['token'],
                     'Title' => (string) $created['title'],
                     'Department' => (string) $created['department_name'],
+                    'Location' => $locationText,
                     'Priority' => (string) $created['priority'],
                     'Status' => 'SUBMITTED',
                 ],
@@ -215,6 +290,7 @@ final class ComplaintService
                         'Token' => (string) $created['token'],
                         'Title' => (string) $created['title'],
                         'Department' => (string) $created['department_name'],
+                        'Location' => $locationText,
                         'Priority' => (string) $created['priority'],
                         'Status' => 'SUBMITTED',
                     ],
